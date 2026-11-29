@@ -7503,6 +7503,10 @@
           "phase": "integration",
           "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
           "test": "TestR1ApprovalAtDispatch"
+        },        {
+          "phase": "integration",
+          "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
+          "test": "TestR1ApprovalConfigOrdering"
         }
       ],
       "required_cases": [
@@ -9354,6 +9358,10 @@
           "phase": "integration",
           "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
           "test": "TestR1ApprovalAtDispatch"
+        },        {
+          "phase": "integration",
+          "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
+          "test": "TestR1ApprovalConfigOrdering"
         }
       ]
     },
