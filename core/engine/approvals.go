@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/auth"
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/failpoint"
 )
 
 // Exact-action human approval (T17-T19, R1 decision 9, migration 0017).
@@ -81,7 +82,10 @@ func (e *Engine) RecordApproval(ctx context.Context, p auth.Principal, r Approva
 		var actor, issuer string
 		var current int64
 		if err := tx.QueryRow(ctx, `SELECT actor_id, issuer_principal, current_revision FROM steelmatter.instructions
-			WHERE tenant_id = $1 AND instruction_id = $2 FOR SHARE`, p.Tenant, r.InstructionID).Scan(&actor, &issuer, &current); err != nil {
+			WHERE tenant_id = $1 AND instruction_id = $2 FOR UPDATE`, p.Tenant, r.InstructionID).Scan(&actor, &issuer, &current); err != nil {
+			return err
+		}
+		if err := shareApprovalConfig(ctx, tx); err != nil {
 			return err
 		}
 		entitled, err := approverEntitled(ctx, tx, p.Tenant, p.ID)
@@ -132,12 +136,26 @@ func (e *Engine) RecordApproval(ctx context.Context, p auth.Principal, r Approva
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, clock_timestamp())`,
 			view.ApprovalID, p.Tenant, r.InstructionID, r.ActionRevision, digest, supplierRev, mandateID, m.Revision, m.Epoch, amount,
 			p.ID, decision, note)
-		return err
+		if err != nil {
+			return err
+		}
+		return failpoint.Inject(ctx, failpoint.ApprovalBeforeCommit)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return view, nil
+}
+
+// shareApprovalConfig orders this transaction against changes to approval
+// policies, approver entitlements and principal status (migration 0020).
+// Those changes take the same advisory lock exclusively, so after this call
+// the configuration read by this transaction cannot change before it ends,
+// and a change that was already under way has committed and is visible to
+// the next statement. It must run before the configuration is read.
+func shareApprovalConfig(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('steelmatter.approval_config', 0))`)
+	return err
 }
 
 func approverEntitled(ctx context.Context, tx pgx.Tx, tenant, principal string) (bool, error) {
@@ -153,10 +171,15 @@ func approverEntitled(ctx context.Context, tx pgx.Tx, tenant, principal string) 
 
 // approvalDenial returns the deny reason and message when the tenant's
 // policy requires an approval for this action and no current one exists, or
-// "" when the action may proceed. Called by Evaluate under the mandate,
-// instruction and action revision locks.
+// "" when the action may proceed. Called by evaluation and admission under the mandate,
+// instruction and action revision locks. It holds the approval configuration
+// in share mode until the transaction ends, so a revocation or a stricter
+// threshold cannot commit between this check and the caller's commit.
 func approvalDenial(ctx context.Context, tx pgx.Tx, tenant, instructionID string, revision int64, actionDigest string,
 	amount, liveSupplierRev int64, m *mandateRow, actor string) (reason, msg string, err error) {
+	if err = shareApprovalConfig(ctx, tx); err != nil {
+		return "", "", err
+	}
 	var above int64
 	err = tx.QueryRow(ctx, `SELECT approval_above_minor FROM steelmatter.approval_policies WHERE tenant_id = $1`, tenant).Scan(&above)
 	if errors.Is(err, pgx.ErrNoRows) {
