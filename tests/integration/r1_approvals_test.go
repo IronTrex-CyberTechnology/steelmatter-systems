@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/auth"
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector/stub"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/engine"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/failpoint"
 )
@@ -233,8 +234,46 @@ func TestT17SimulationNeedsApprovalToo(t *testing.T) {
 func TestR1ApprovalAtDispatch(t *testing.T) {
 	e := newR1Env(t)
 	e.approvalPolicy()
+	dest := e.eng.Connector.(*stub.Stub)
+	// A refused dispatch records no intent and the destination sees no write.
+	nothingSent := func(what string, p permitted) {
+		t.Helper()
+		if n := e.count(`SELECT count(*) FROM steelmatter.dispatches WHERE instruction_id = $1`, p.instruction); n != 0 {
+			t.Fatalf("%s: %d dispatches recorded", what, n)
+		}
+		if n := e.count(`SELECT count(*) FROM steelmatter.outbox WHERE event_type = 'operation.dispatched' AND aggregate_id = $1`, p.operation); n != 0 {
+			t.Fatalf("%s: %d dispatched events", what, n)
+		}
+		if dest.Creates() != 0 || dest.Head() != 0 {
+			t.Fatalf("%s: destination has %d creates, head %d", what, dest.Creates(), dest.Head())
+		}
+	}
+
+	// The threshold changes after the permit: the action was below it when
+	// the permit was issued and needs an approval by the time it is dispatched.
+	e.admin(`UPDATE steelmatter.approval_policies SET approval_above_minor = $2 WHERE tenant_id = $1`, tenant, sixLakh)
+	tm, tid, tdigest := e.openInstruction("po-threshold-after-permit")
+	st, body := e.evaluate("agent-a", tid, 1)
+	requireStatus(t, "permit below threshold", st, body, 201, "")
+	tpermit := body["permit"].(map[string]any)
+	tp := permitted{mandate: tm, instruction: tid, action: body["action"].(map[string]any), jws: body["permit_jws"].(string),
+		permitID: tpermit["permit_id"].(string), operation: tpermit["operation_id"].(string)}
+	e.admin(`UPDATE steelmatter.approval_policies SET approval_above_minor = $2 WHERE tenant_id = $1`, tenant, approvalAbove)
+	st, body = e.call("POST", "/v1/dispatches", "agent-a", dispatchBody(tp))
+	requireStatus(t, "threshold lowered", st, body, 403, engine.DenyApprovalRequired)
+	nothingSent("threshold lowered", tp)
+	requireBuckets(t, "threshold permit still reserved", e.buckets(tm), r1Reserved)
+	if s, _ := e.issuanceStatus(tp.permitID); s != "ACTIVE" {
+		t.Fatalf("refused permit is %s", s)
+	}
+	st, body = e.approve("approver-a", tid, 1, tdigest, true)
+	requireStatus(t, "approve under new threshold", st, body, 201, "")
+	st, body = e.call("POST", "/v1/dispatches", "agent-a", dispatchBody(tp))
+	requireStatus(t, "sufficient approval dispatches", st, body, 201, "")
+	requireBuckets(t, "threshold dispatch held", e.buckets(tm), r1Unresolved)
+
 	m, id, digest := e.openInstruction("po-withdraw-after-permit")
-	st, body := e.approve("approver-a", id, 1, digest, true)
+	st, body = e.approve("approver-a", id, 1, digest, true)
 	requireStatus(t, "approve", st, body, 201, "")
 	st, body = e.evaluate("agent-a", id, 1)
 	requireStatus(t, "issue permit", st, body, 201, "")
@@ -253,15 +292,15 @@ func TestR1ApprovalAtDispatch(t *testing.T) {
 	rejected, refused := <-reject, <-attempt
 	requireStatus(t, "withdraw", rejected.status, rejected.body, 201, "")
 	requireStatus(t, "withdrawal wins", refused.status, refused.body, 403, engine.DenyApprovalRequired)
-	if e.count(`SELECT count(*) FROM steelmatter.dispatches`) != 0 {
-		t.Fatal("withdrawn approval produced a dispatch")
-	}
+	nothingSent("withdrawn approval", p)
 	requireBuckets(t, "permit still reserved", e.buckets(m), r1Reserved)
 	st, body = e.approve("approver-a", id, 1, digest, true)
 	requireStatus(t, "fresh approval", st, body, 201, "")
 	e.admin(`UPDATE steelmatter.approver_entitlements SET enabled = false WHERE approver_principal = 'approver-a'`)
 	st, body = e.call("POST", "/v1/dispatches", "agent-a", dispatchBody(p))
 	requireStatus(t, "approver lost rights", st, body, 403, engine.DenyApprovalStale)
+	nothingSent("approver lost rights", p)
+	requireBuckets(t, "permit reserved after stale approval", e.buckets(m), r1Reserved)
 	e.admin(`UPDATE steelmatter.approver_entitlements SET enabled = true WHERE approver_principal = 'approver-a'`)
 
 	held, release := pauseAt(t, failpoint.AdmissionAfterLocks)
@@ -276,4 +315,10 @@ func TestR1ApprovalAtDispatch(t *testing.T) {
 	requireStatus(t, "dispatch wins", d.status, d.body, 201, "")
 	requireStatus(t, "late withdrawal", w.status, w.body, 409, "ALREADY_COMMITTED")
 	requireBuckets(t, "in-flight exposure", e.buckets(m), r1Unresolved)
+
+	// The admitted dispatch reaches the destination exactly once.
+	requireExecution(t, "settle", e.settle(p.operation, dest), engine.DispatchCommitted)
+	if dest.Creates() != 1 {
+		t.Fatalf("destination creates %d, want 1", dest.Creates())
+	}
 }
