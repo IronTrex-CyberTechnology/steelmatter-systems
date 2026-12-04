@@ -17,7 +17,7 @@
 | Credential rotation | The intended credential, replacement and observed cutover | Staging sandbox |
 | Purchasing | Approved order terms, shared spending capacity and recovery of a single order after a lost reply | Runnable public R1 reference with a separate destination test suite |
 
-The public download is the R1 developer preview. The deployment example and other engineering sandboxes illustrate the wider Module 1 build. Enterprise qualification applies to the named workflow, connector version and customer environment tested. IronTrex plans to publish the next **open-source core** release on **20 November 2026**.
+The public download is the R1 developer preview. The deployment example and other engineering sandboxes illustrate the wider Module 1 build. Enterprise qualification applies to the named workflow, connector version and customer environment tested.
 
 ## Verified results
 
