@@ -15,9 +15,11 @@ import (
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/failpoint"
 )
 
-// A repair requires separate evidence preparation, review and confirmation.
-// Only ConfirmRepair moves a HELD or MISMATCH amount, after all three steps
-// have been recorded in the anchor and recovery checks pass.
+// HELD findings and repairs (D5 decision, 28 Oct 2026): the preparer
+// records HELD findings and prepares repair evidence, the reviewer checks it, and
+// the confirmer authorizes repairs after the recovery checks pass. An operator note
+// alone cannot release budget: only ConfirmRepair moves a HELD or MISMATCH
+// amount, and only after all three steps are in the anchor.
 
 // Repair outcomes.
 const (
@@ -449,7 +451,7 @@ func (e *Engine) replayConfirmedRepairs(ctx context.Context) ([]string, error) {
 	return problems, nil
 }
 
-// prepareAnchorRepair records the operator's evidence that an anchor found behind
+// prepareAnchorRepair records the preparer's evidence that an anchor found behind
 // the engine database may be repaired for opRef: the engine has the
 // dispatch, the anchor has no DISPATCH_INTENT for it.
 func (e *Engine) prepareAnchorRepair(ctx context.Context, p auth.Principal, opRef, evidenceRef, summary string) (string, error) {
@@ -475,8 +477,9 @@ func (e *Engine) prepareAnchorRepair(ctx context.Context, p auth.Principal, opRe
 	return id, nil
 }
 
-// ConfirmAnchorRepair requires a confirmer distinct from the evidence preparer
-// and reviewer. It re-appends the missing DISPATCH_INTENT from the
+// ConfirmAnchorRepair is the designated confirmer's confirmation (R1 decision 4) of an
+// ANCHOR_REPAIR that the preparer submitted and the reviewer approved: three different
+// people, as for budget repairs. The DISPATCH_INTENT is re-appended from the
 // stored dispatch, then a REPAIR_CONFIRMED record names the three people and
 // the evidence. A repeat is idempotent. It moves no budget; the resume gate
 // still has to pass before writes resume.

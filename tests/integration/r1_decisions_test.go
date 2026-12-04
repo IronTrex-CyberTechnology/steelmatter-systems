@@ -86,7 +86,7 @@ func requireFault(t *testing.T, what string, err error, code, contains string) {
 }
 
 // Decision 3 (R1-DEF-08): a HELD operation whose anchor records a create
-// attempt is never released, even with a finding, a review and independent
+// attempt is never released, even with a finding, a review and the designated confirmer's
 // confirmation. The repair is refused at preparation; COMMIT stays possible.
 func TestR1HeldWithCreateAttemptIsNeverReleased(t *testing.T) {
 	e := newR1Env(t)
@@ -166,7 +166,8 @@ func TestR1ReleaseBlocksReferencePermanently(t *testing.T) {
 	}
 }
 
-// anchorRepair runs the three-person anchor repair using distinct preparer, reviewer and confirmer identities.
+// anchorRepair runs the three-person anchor repair (decision 4): the preparer
+// prepares, the reviewer reviews, the designated confirmer approves.
 func (e *env) anchorRepair(op, evidence string) error {
 	ctx := context.Background()
 	id, err := e.eng.PrepareRepair(ctx, uday, op, engine.RepairAnchor, evidence, "anchor behind the engine")
@@ -527,8 +528,9 @@ func TestR1ObserveOnlyNeverPurchases(t *testing.T) {
 	if e.count(`SELECT count(*) FROM steelmatter.dispatches WHERE op_ref = $1`, p.operation) != 0 {
 		t.Fatal("observe-only recorded a dispatch")
 	}
-	// Observe-only settlement looks up the earlier dispatch and keeps its amount
-	// held. It cannot create an order or fence the operation at the destination.
+	// Observe-only never writes to the destination, not even a fence
+	// (30 Oct 2026): the earlier operation is only looked up and
+	// stays held.
 	requireExecution(t, "earlier dispatch", e.settle(earlier.operation, a.s), engine.DispatchPending)
 	if a.s.Creates() != 0 || a.s.StateOf(earlier.operation) != stub.Absent {
 		t.Fatalf("observe-only wrote to the destination: creates %d, state %q", a.s.Creates(), a.s.StateOf(earlier.operation))
@@ -545,7 +547,7 @@ func TestR1ObserveOnlyNeverPurchases(t *testing.T) {
 	}
 }
 
-// The delivery check must not be optional. With a
+// 29 Oct 2026: the delivery check must not be optional. With a
 // destination configured, an action without a delivery address revision is
 // refused at evaluation and at dispatch, before anything is consumed; an
 // amendment builds it again with the revision. A delivery address the

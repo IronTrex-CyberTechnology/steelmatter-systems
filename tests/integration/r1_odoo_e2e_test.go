@@ -116,7 +116,7 @@ func requireEnvVar(t *testing.T, name string) string {
 	return v
 }
 
-// sandboxOdoo runs an Odoo sandbox helper (snapshot_odoo,
+// sandboxOdoo runs one of the Odoo sandbox helpers (snapshot_odoo,
 // restore_odoo) from destinations/odoo/tests/sandbox_client.py.
 func sandboxOdoo(t *testing.T, fn string) {
 	t.Helper()
@@ -307,7 +307,7 @@ func odooOrders(t *testing.T, op string) int {
 	return n
 }
 
-// outcome checks the two independent records at the end of each
+// outcome checks the two required records at the end of each
 // scenario: the Odoo orders for the operation and the mandate's budget
 // buckets (ledger() also checks available + reserved + committed +
 // unresolved = limit). base is the mandate's buckets before the scenario's

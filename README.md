@@ -19,8 +19,6 @@
 
 The public download is the R1 developer preview. The deployment example and other engineering sandboxes illustrate the wider Module 1 build. Enterprise qualification applies to the named workflow, connector version and customer environment tested.
 
-For Odoo 18, the [purchasing coverage guide](docs/odoo-purchasing-coverage.md) describes how to inventory access on a clone and test protected orders on a separate enforcement installation.
-
 ## Verified results
 
 The [31 October 2026 main-branch CI run](https://github.com/IronTrex-CyberTechnology/steelmatter-systems/actions/runs/41196339479) passed on source commit `f8b6ebe26c845c4990959b7abbeec8ae58345dd9`:
@@ -126,3 +124,5 @@ docs/                public technical docs, ADRs and contracts
 
 ## Licence
 Steelmatter is distributed under the unmodified [Apache License 2.0](LICENSE), [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md). Names and marks are governed by Apache-2.0 section 6.
+
+For Odoo 18, the [purchasing coverage guide](docs/odoo-purchasing-coverage.md) describes how to inventory access on a clone and test protected orders on a separate enforcement installation.

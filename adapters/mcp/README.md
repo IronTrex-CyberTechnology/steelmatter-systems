@@ -1,6 +1,12 @@
 # @irontrex/steelmatter-mcp
 
-The Model Context Protocol adapter gives one assigned actor access to the R0 purchasing API over stdio. It uses the [TypeScript SDK](../../packages/sdk) and builds from source. The server enforces the actor’s permissions and checks every admission. Odoo dispatch uses the R1 HTTP API or SDK.
+Thin MCP (Model Context Protocol) adapter for the Steelmatter R0 procurement
+reference. It lets an agent act as **one assigned actor** over stdio, calling
+the API through [`@irontrex/steelmatter-sdk`](../../packages/sdk). Not yet
+published to npm (`"private": true`). Simulation with synthetic data only.
+
+The adapter adds no policy. The service's deterministic gate makes every
+decision; the model never sits on the admission path.
 
 ## Tools
 The service evaluates the token on every call. Give the adapter only its assigned actor’s token. Keep owner, issuer and ledger credentials outside the agent process.

@@ -63,7 +63,7 @@ const (
 // Tombstones reports whether o is a structured module refusal that blocks
 // the op_ref permanently. Like FENCED, it releases an amount only when the
 // result also shows the block committed durably and no earlier create
-// occurred (Result.ProvesNoOrder).
+// occurred (Result.ProvesNoOrder; 28 Oct 2026).
 func (o Outcome) Tombstones() bool {
 	return o == RefusedFenced || o == RefusedSupplierStale || o == RefusedPriorAttempt || o == RefusedOutOfScope
 }
@@ -74,7 +74,7 @@ type Line struct {
 	Quantity       int64  `json:"quantity"`
 	UnitPriceMinor int64  `json:"unit_price_minor"` // per UnitRef, before tax
 	// UnitRef is the authorised unit of Quantity, mapped like ItemRef (D1
-	// v1.4). Empty means the product's base unit. The
+	// v1.4, decision 1). Empty means the product's base unit. The
 	// destination never converts it or substitutes a purchase unit.
 	UnitRef string `json:"unit_ref,omitempty"`
 	// TaxRefs are the authorised taxes on the line, sorted, mapped like
@@ -120,7 +120,7 @@ type Action struct {
 	PermitDigest   string `json:"permit_digest"`
 	ExpectedMinSeq int64  `json:"expected_min_seq"`
 
-	// D1 v1.4. Nil means not sent by an engine
+	// D1 v1.4 (decisions 1 and 2). Nil means not sent by an engine
 	// older than v1.4: the destination then requires an untaxed order whose
 	// lines sum to AmountMinor, and cannot check the delivery address.
 	AmountUntaxedMinor *int64 `json:"amount_untaxed_minor,omitempty"` // sum of quantity x unit price

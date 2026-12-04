@@ -1,6 +1,7 @@
 # R1 release hardening
 
-The R1 recovery and evidence changes extend baseline `af7d1a3b07eaeb2704a0678fc7bdda85f87caf8c`.
+Baseline: private R1 implementation at `af7d1a3b07eaeb2704a0678fc7bdda85f87caf8c`.
+This change is a review candidate, not a release or customer-write approval.
 
 ## Recovery and repair changes
 
@@ -26,7 +27,7 @@ The R1 recovery and evidence changes extend baseline `af7d1a3b07eaeb2704a0678fc7
 
 The active aggregate CI stage is `r1-engine`. Real Odoo recovery tests and a build of the exact export allowlist are additional steps in the required `steelmatter-ci` job. Skipped or missing real-Odoo results fail that step.
 
-Independent QA verifies the candidate commit against its test results, interface contracts and installation procedure.
+Developer checks and independent SDET verification remain separate. The independent QA reviewer should receive the final fixed commit, test results, contract changes and setup instructions after development checks complete.
 
 ## Release decisions (settled 29 Oct 2026)
 

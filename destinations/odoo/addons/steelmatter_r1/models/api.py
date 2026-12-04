@@ -20,7 +20,7 @@ SELECT ... FOR UPDATE on that row, so they serialise on one lock and recheck
 durable state under it. Anchor I/O happens before the journal head lock, so it
 does not serialise creates for different op_refs.
 
-Order of sm_create:
+Order of sm_create (D5 v3):
   1. restore gate: head behind expected_min_seq -> REFUSED_RESTORE_SUSPECTED, nothing written
   2. lock the operation row
   3. read the anchor (unreadable -> UNAVAILABLE, nothing written)
@@ -63,10 +63,15 @@ CONFIRMED_ODOO_STATES = ("purchase", "done")
 def reported_state(po):
     return STATE_CONFIRMED if po.state in CONFIRMED_ODOO_STATES else po.state
 
+# The current Go connector recognises REFUSED_OUT_OF_SCOPE and requires proof
+# of a durable block with no prior create before releasing the hold.
+# The following integration note describes the earlier D1 v1.3 behaviour.
 # Structured refusal for an action outside the configured scope (mapping
 # missing, other currency, approval not one step, amount not the sum of the
 # lines). Decided before CREATE_INTENT and written with a BLOCK, so it can
-# release the hold when the anchor proves a permanent block and no prior create.
+# release (block_committed, no prior create). Not yet in the Go
+# connector.Outcome list: the engine holds it as unrecognised until the next
+# fence returns FENCED. The integration contract is D1 v1.3.
 REFUSED_OUT_OF_SCOPE = "REFUSED_OUT_OF_SCOPE"
 
 
