@@ -345,3 +345,7 @@ tools/ciagg/report.go
 tools/lossproxy/lossproxy.go
 tools/lossproxy/lossproxy_test.go
 versions.env
+core/db/published_test.go
+core/db/testdata/public-main-d6f730e.json
+core/db/upgrade_integration_test.go
+scripts/test-upgrade

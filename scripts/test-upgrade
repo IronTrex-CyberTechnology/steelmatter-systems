@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Upgrade rehearsal with real binaries: a database created by the binary of a
+# published commit is upgraded by this checkout's binary and compared with a
+# fresh installation by this checkout.
+#   STEELMATTER_TEST_ADMIN_URL=postgres://... scripts/test-upgrade [COMMIT]
+# COMMIT defaults to public main d6f730e, the release the recorded ledger in
+# core/db/testdata/public-main-d6f730e.json describes. Needs psql.
+#
+# It fails unless all of these hold:
+#   - the upgrade is accepted (the published ledger is recognised);
+#   - every ledger row the published binary wrote is kept: number, name,
+#     checksum and date;
+#   - the approval-ordering migration is recorded once and its function and
+#     six triggers exist once;
+#   - a second upgrade applies nothing;
+#   - the upgraded schema equals a fresh installation's (columns, constraints,
+#     indexes, triggers, functions, policies, grants, in every schema);
+#   - on both databases a configuration change waits for a transaction that
+#     holds the engine's shared approval lock, and proceeds after it ends.
+# The record is written to .out/upgrade/record.txt.
+source "$(dirname "$0")/lib.sh"
+require_go
+command -v psql >/dev/null || die "psql is not installed"
+[[ -n "${STEELMATTER_TEST_ADMIN_URL:-}" ]] || die "STEELMATTER_TEST_ADMIN_URL is not set (see scripts/dev-postgres)"
+BASE="${1:-d6f730ecff8d4b9ac8739289c3947baf97c4a569}"
+APPROVAL_ORDER_SHA256=ebfd32ef2be6c6f4c588f0805f008f3057a3a3e0430adca4a2a29938a5551413
+
+git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --quiet --no-tags --depth 1 origin "$BASE" \
+  || die "commit $BASE is not in this clone and could not be fetched"
+BASE="$(git rev-parse "$BASE^{commit}")"
+
+work="$(mktemp -d)"
+suffix="$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"
+old_db="sm_upg_${suffix}_old" new_db="sm_upg_${suffix}_new"
+export STEELMATTER_ADMIN_URL="$STEELMATTER_TEST_ADMIN_URL"
+cleanup() {
+  for d in "$old_db" "$new_db"; do "$work/new" db-drop -name "$d" >/dev/null 2>&1 || true; done
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+record="$OUT/upgrade/record.txt"
+mkdir -p "$OUT/upgrade"; : > "$record"
+note() { printf '%s\n' "$*" | tee -a "$record"; }
+
+log "building steelmatter at $BASE and at this checkout ($(source_commit))"
+mkdir "$work/base"
+git archive "$BASE" | tar -x -C "$work/base"
+(cd "$work/base" && go build -buildvcs=false -o "$work/old" ./cmd/steelmatter)
+go build -o "$work/new" ./cmd/steelmatter
+
+admin_url() { ( source "$1"; printf '%s' "$STEELMATTER_DB_ADMIN_URL" ); }
+sql() { psql -X -q -v ON_ERROR_STOP=1 -At "$@"; }
+ledger() { sql "$1" -c "SELECT version, name, checksum, applied_at FROM steelmatter_meta.migrations ORDER BY version, name"; }
+# The schema as catalog rows, without object identifiers. Login roles carry
+# the database name, so it is replaced.
+schema() {
+  sql "$1" <<'SQL' | sed "s/$2/DB/g"
+SELECT 'column', table_schema, table_name, ordinal_position, column_name, data_type, udt_name, is_nullable, coalesce(column_default, ''), coalesce(generation_expression, '')
+  FROM information_schema.columns WHERE table_schema !~ '^(pg_|information_schema$)' ORDER BY 2, 3, 4;
+SELECT 'constraint', n.nspname, c.conrelid::regclass, c.conname, pg_get_constraintdef(c.oid)
+  FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname !~ '^(pg_|information_schema$)' ORDER BY 2, 3::text, 4;
+SELECT 'index', schemaname, tablename, indexname, indexdef FROM pg_indexes WHERE schemaname !~ '^(pg_|information_schema$)' ORDER BY 2, 3, 4;
+SELECT 'trigger', t.tgrelid::regclass, t.tgname, t.tgenabled, pg_get_triggerdef(t.oid)
+  FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE NOT t.tgisinternal AND n.nspname !~ '^(pg_|information_schema$)' ORDER BY 2::text, 3;
+SELECT 'function', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), md5(pg_get_functiondef(p.oid)), coalesce(p.proacl::text, '')
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname !~ '^(pg_|information_schema$)' AND p.prokind <> 'a' ORDER BY 2, 3, 4;
+SELECT 'policy', schemaname, tablename, policyname, permissive, roles::text, cmd, coalesce(qual, ''), coalesce(with_check, '')
+  FROM pg_policies WHERE schemaname !~ '^(pg_|information_schema$)' ORDER BY 2, 3, 4;
+SELECT 'relation', n.nspname, c.relname, c.relkind, c.relrowsecurity, c.relforcerowsecurity, coalesce(c.relacl::text, '')
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname !~ '^(pg_|information_schema$)' AND c.relkind IN ('r', 'v', 'S', 'm', 'p') ORDER BY 2, 3;
+SELECT 'schema', nspname, coalesce(nspacl::text, '') FROM pg_namespace WHERE nspname !~ '^(pg_|information_schema$)' ORDER BY 2;
+SQL
+}
+# approval_ordering URL: the migration is recorded and present once, and it
+# orders a configuration change against an open admission.
+approval_ordering() {
+  local url="$1" n holder
+  n="$(sql "$url" -c "SELECT count(*) FROM steelmatter_meta.migrations WHERE checksum = '$APPROVAL_ORDER_SHA256'")"
+  [[ "$n" == 1 ]] || die "the ledger records the approval-ordering migration $n times; want 1"
+  n="$(sql "$url" -c "SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'steelmatter' AND p.proname = 'order_approval_config_change'")"
+  [[ "$n" == 1 ]] || die "steelmatter.order_approval_config_change exists $n times; want 1"
+  n="$(sql "$url" -c "SELECT string_agg(c.relname || '.' || t.tgname, ' ' ORDER BY c.relname, t.tgname) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_proc p ON p.oid = t.tgfoid WHERE NOT t.tgisinternal AND p.proname = 'order_approval_config_change'")"
+  [[ "$n" == "approval_policies.approval_policies_order approval_policies.approval_policies_order_truncate approver_entitlements.approver_entitlements_order approver_entitlements.approver_entitlements_order_truncate principals.principals_approval_order principals.principals_approval_order_truncate" ]] \
+    || die "approval-ordering triggers: $n"
+  # An admission holds the shared lock for the life of its transaction.
+  sql "$url" -c "BEGIN; SELECT pg_advisory_xact_lock_shared(hashtextextended('steelmatter.approval_config', 0)); SELECT pg_sleep(4); COMMIT" >/dev/null &
+  holder=$!
+  for _ in $(seq 1 40); do
+    [[ "$(sql "$url" -c "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ShareLock' AND granted")" != 0 ]] && break; sleep 0.1
+  done
+  for change in "DELETE FROM steelmatter.approval_policies" "DELETE FROM steelmatter.approver_entitlements" "UPDATE steelmatter.principals SET enabled = enabled"; do
+    if out="$(sql "$url" -c "SET lock_timeout = '300ms'; $change" 2>&1)"; then die "\"$change\" did not wait for the open admission"; fi
+    [[ "$out" == *"lock timeout"* ]] || die "\"$change\" failed for another reason: $out"
+  done
+  wait "$holder"
+  for change in "DELETE FROM steelmatter.approval_policies" "DELETE FROM steelmatter.approver_entitlements" "UPDATE steelmatter.principals SET enabled = enabled"; do
+    sql "$url" -c "SET lock_timeout = '5s'; $change" || die "\"$change\" failed after the admission ended"
+  done
+}
+
+note "upgrade rehearsal: database created by $BASE, upgraded by $(source_commit)"
+note "server: $(sql "$STEELMATTER_TEST_ADMIN_URL" -c 'SHOW server_version')"
+
+"$work/old" db-init -name "$old_db" -env-out "$work/old.env" >/dev/null
+old_url="$(admin_url "$work/old.env")"
+ledger "$old_url" > "$work/ledger.before"
+note "created by $BASE: $(wc -l < "$work/ledger.before" | tr -d ' ') ledger rows, last $(tail -1 "$work/ledger.before" | cut -d'|' -f2)"
+
+STEELMATTER_DB_ADMIN_URL="$old_url" "$work/new" migrate > "$work/upgrade.out" || die "this checkout refuses the database created by $BASE: $(cat "$work/upgrade.out")"
+note "upgrade: $(tr -s ' \n' ' ' < "$work/upgrade.out")"
+ledger "$old_url" > "$work/ledger.after"
+lost="$(comm -23 <(sort "$work/ledger.before") <(sort "$work/ledger.after"))"
+[[ -z "$lost" ]] || die "ledger rows were changed or removed by the upgrade: $lost"
+note "ledger: all $(wc -l < "$work/ledger.before" | tr -d ' ') rows kept with number, name, checksum and date; $(wc -l < "$work/ledger.after" | tr -d ' ') rows after"
+while IFS= read -r name; do
+  [[ -z "$name" ]] && continue
+  grep -q "|[0-9]*_${name#*_}|" "$work/ledger.before" && die "the upgrade applied $name, which $BASE had already applied"
+done < <(tail -n +2 "$work/upgrade.out" | tr -d ' ')
+
+again="$(STEELMATTER_DB_ADMIN_URL="$old_url" "$work/new" migrate)"
+[[ "$again" == "applied 0 migration(s)" ]] || die "a second upgrade was not empty: $again"
+[[ "$(ledger "$old_url")" == "$(cat "$work/ledger.after")" ]] || die "a second upgrade changed the ledger"
+note "repeat: applied nothing; ledger identical"
+
+"$work/new" db-init -name "$new_db" -env-out "$work/new.env" >/dev/null
+new_url="$(admin_url "$work/new.env")"
+schema "$old_url" "$old_db" > "$work/schema.upgraded"
+schema "$new_url" "$new_db" > "$work/schema.fresh"
+diff "$work/schema.fresh" "$work/schema.upgraded" > "$work/schema.diff" || { cat "$work/schema.diff"; die "the upgraded schema differs from a fresh installation"; }
+note "schema: upgraded database identical to a fresh installation over $(wc -l < "$work/schema.fresh" | tr -d ' ') catalog rows"
+
+approval_ordering "$old_url"
+note "approval ordering (upgraded): recorded once, function and six triggers present once; a change waits for an open admission"
+approval_ordering "$new_url"
+note "approval ordering (fresh): recorded once, function and six triggers present once; a change waits for an open admission"
+note "fresh installation: $(sql "$new_url" -c 'SELECT count(*) FROM steelmatter_meta.migrations') ledger rows"
+note "PASS"
