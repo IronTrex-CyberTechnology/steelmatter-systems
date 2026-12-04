@@ -870,7 +870,11 @@ func TestD5ConcurrentRepairConfirmationsMoveOnce(t *testing.T) {
 	errs := make(chan error, 4)
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); _, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); errs <- err }()
+		go func() {
+			defer wg.Done()
+			_, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s)
+			errs <- err
+		}()
 	}
 	wg.Wait()
 	close(errs)
