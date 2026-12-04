@@ -32,7 +32,3 @@ Document 02 specifies "one Spring Boot service with logical modules and one Post
 - Go's `crypto/ecdsa` signatures are randomised, which is compatible with the contract's "fresh signatures need not match" rule.
 - The real-PostgreSQL harness uses an admin URL (`STEELMATTER_TEST_ADMIN_URL`) rather than Testcontainers. This avoids a large dependency tree and the need for a Docker socket. CI uses a pinned service container; local runs use any PostgreSQL 17.10 server or `scripts/dev-postgres`.
 - Documents 02, 03, 04 and the I02 checklist still say Java/Spring Boot. The packet is not edited (its manifest is hash-checked); this ADR is the record of the substitution.
-
-## Review
-- Implementation reviewer: Uday
-- Second reviewer: Kaif

@@ -165,7 +165,7 @@ func TestR1DEF15DependencyOutagesAre503(t *testing.T) {
 	mustDispatch(t, e, p)
 
 	e.eng.Connector = failingTransport{a.s}
-	st, body := e.call("POST", "/v1/dispatches/"+p.operation+"/settle", "uday", nil)
+	st, body := e.call("POST", "/v1/dispatches/"+p.operation+"/settle", "repairPreparer", nil)
 	requireStatus(t, "settle, destination down", st, body, 503, "SERVICE_UNAVAILABLE")
 	if body["retryable"] != true {
 		t.Fatalf("not retryable: %v", body)
@@ -179,7 +179,7 @@ func TestR1DEF15DependencyOutagesAre503(t *testing.T) {
 	t.Cleanup(dead.Close)
 	e.eng.Anchor = &anchor.Client{Pool: dead}
 	for _, path := range []string{"/v1/recovery/check", "/v1/recovery/reconcile", "/v1/recovery/resume"} {
-		st, body := e.call("POST", path, "uday", nil)
+		st, body := e.call("POST", path, "repairPreparer", nil)
 		requireStatus(t, path+", anchor down", st, body, 503, "SERVICE_UNAVAILABLE")
 		if body["retryable"] != true {
 			t.Fatalf("%s not retryable: %v", path, body)
@@ -207,7 +207,7 @@ func TestR1API06RoleIsCheckedBeforeConfiguration(t *testing.T) {
 			st, body := e.call("POST", c.path, who, c.body)
 			requireStatus(t, who+" "+c.path, st, body, 403, "FORBIDDEN")
 		}
-		st, body := e.call("POST", c.path, "uday", c.body)
+		st, body := e.call("POST", c.path, "repairPreparer", c.body)
 		requireStatus(t, "operator "+c.path, st, body, 503, "SERVICE_UNAVAILABLE")
 	}
 }
@@ -312,7 +312,7 @@ func TestR1DEF20DeletedOrderIsFlaggedWithoutOutage(t *testing.T) {
 	}
 	requireExecution(t, "still committed", e.settle(p.operation, a.s), engine.DispatchCommitted)
 	requireBuckets(t, "no refund", e.buckets(p.mandate), r1Committed)
-	if _, err := e.eng.RecordHeldFinding(context.Background(), uday, p.operation, "order deleted in Odoo by an administrator", "odoo-audit-log"); err != nil {
+	if _, err := e.eng.RecordHeldFinding(context.Background(), repairPreparer, p.operation, "order deleted in Odoo by an administrator", "odoo-audit-log"); err != nil {
 		t.Fatalf("finding: %v", err)
 	}
 	if r := a.check(); len(r.Flagged) != 0 || len(r.Signals) != 0 {

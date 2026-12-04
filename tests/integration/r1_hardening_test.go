@@ -91,14 +91,14 @@ func TestR1ConfirmedRepairSurvivesEveryCrashBoundary(t *testing.T) {
 				} else {
 					e.heldVia(p.operation, a.s)
 				}
-				if _, err := e.eng.RecordHeldFinding(ctx, uday, p.operation, "reviewed outcome", "fixture-evidence"); err != nil {
+				if _, err := e.eng.RecordHeldFinding(ctx, repairPreparer, p.operation, "reviewed outcome", "fixture-evidence"); err != nil {
 					t.Fatal(err)
 				}
-				id, err := e.eng.PrepareRepair(ctx, uday, p.operation, outcome, "fixture-evidence", "reviewed outcome")
+				id, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, outcome, "fixture-evidence", "reviewed outcome")
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := e.eng.ReviewRepair(ctx, kaif, p.operation, id, true, "reviewed"); err != nil {
+				if err := e.eng.ReviewRepair(ctx, repairReviewer, p.operation, id, true, "reviewed"); err != nil {
 					t.Fatal(err)
 				}
 				injected := false
@@ -107,7 +107,7 @@ func TestR1ConfirmedRepairSurvivesEveryCrashBoundary(t *testing.T) {
 					return failpoint.ErrInjected
 				})
 				t.Cleanup(failpoint.Clear)
-				if _, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err == nil || !injected {
+				if _, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err == nil || !injected {
 					t.Fatalf("crash boundary reached=%v: %v", injected, err)
 				}
 				failpoint.Clear()
@@ -131,7 +131,7 @@ func TestR1ConfirmedRepairSurvivesEveryCrashBoundary(t *testing.T) {
 				}
 				requireBuckets(t, "replayed once", e.buckets(p.mandate), want)
 				for i := 0; i < 2; i++ {
-					if d, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err != nil || d.Execution != status {
+					if d, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err != nil || d.Execution != status {
 						t.Fatalf("retry: %+v %v", d, err)
 					}
 				}

@@ -86,7 +86,7 @@ func requireFault(t *testing.T, what string, err error, code, contains string) {
 }
 
 // Decision 3 (R1-DEF-08): a HELD operation whose anchor records a create
-// attempt is never released, even with a finding, a review and Aakhil's
+// attempt is never released, even with a finding, a review and the designated confirmer's
 // confirmation. The repair is refused at preparation; COMMIT stays possible.
 func TestR1HeldWithCreateAttemptIsNeverReleased(t *testing.T) {
 	e := newR1Env(t)
@@ -95,13 +95,13 @@ func TestR1HeldWithCreateAttemptIsNeverReleased(t *testing.T) {
 	ctx := context.Background()
 	mustDispatch(t, e, p)
 	e.heldVia(p.operation, a.s)
-	if _, err := e.eng.RecordHeldFinding(ctx, uday, p.operation, "supplier says no order", "ticket-9"); err != nil {
+	if _, err := e.eng.RecordHeldFinding(ctx, repairPreparer, p.operation, "supplier says no order", "ticket-9"); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairRelease, "supplier-email.pdf", "no order received")
+	_, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairRelease, "supplier-email.pdf", "no order received")
 	requireFault(t, "prepare RELEASE", err, "FORBIDDEN", "RELEASE_NOT_PROVEN")
 	requireBuckets(t, "still held", e.buckets(p.mandate), r1Unresolved)
-	if _, err := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairCommit, "supplier-email.pdf", "order confirmed"); err != nil {
+	if _, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairCommit, "supplier-email.pdf", "order confirmed"); err != nil {
 		t.Fatalf("COMMIT must stay possible: %v", err)
 	}
 }
@@ -115,21 +115,21 @@ func TestR1ReleaseRecheckedAtConfirmation(t *testing.T) {
 	ctx := context.Background()
 	mustDispatch(t, e, p)
 	e.heldNeverSent(p.operation, a.s)
-	if _, err := e.eng.RecordHeldFinding(ctx, uday, p.operation, "never reached Odoo", "ticket-10"); err != nil {
+	if _, err := e.eng.RecordHeldFinding(ctx, repairPreparer, p.operation, "never reached Odoo", "ticket-10"); err != nil {
 		t.Fatal(err)
 	}
-	id, err := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairRelease, "logs", "never sent")
+	id, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairRelease, "logs", "never sent")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.eng.ReviewRepair(ctx, kaif, p.operation, id, true, "ok"); err != nil {
+	if err := e.eng.ReviewRepair(ctx, repairReviewer, p.operation, id, true, "ok"); err != nil {
 		t.Fatal(err)
 	}
 	ds := &anchor.DestStream{Pool: a.ah.Dest, Destination: e.eng.Cfg.CompanyRef}
 	if err := ds.RecordCreateIntent(ctx, p.operation, "late"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s)
+	_, err = e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s)
 	requireFault(t, "confirm RELEASE", err, "FORBIDDEN", "RELEASE_NOT_PROVEN")
 	requireBuckets(t, "still held", e.buckets(p.mandate), r1Unresolved)
 	if a.count(anchor.RepairConfirmed) != 0 {
@@ -146,14 +146,14 @@ func TestR1ReleaseBlocksReferencePermanently(t *testing.T) {
 	ctx := context.Background()
 	mustDispatch(t, e, p)
 	e.heldNeverSent(p.operation, a.s)
-	if _, err := e.eng.RecordHeldFinding(ctx, uday, p.operation, "never reached Odoo", "ticket-11"); err != nil {
+	if _, err := e.eng.RecordHeldFinding(ctx, repairPreparer, p.operation, "never reached Odoo", "ticket-11"); err != nil {
 		t.Fatal(err)
 	}
-	id, _ := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairRelease, "logs", "never sent")
-	if err := e.eng.ReviewRepair(ctx, kaif, p.operation, id, true, "ok"); err != nil {
+	id, _ := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairRelease, "logs", "never sent")
+	if err := e.eng.ReviewRepair(ctx, repairReviewer, p.operation, id, true, "ok"); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err != nil || d.Execution != engine.DispatchFenced {
+	if d, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err != nil || d.Execution != engine.DispatchFenced {
 		t.Fatalf("confirm: %+v %v", d, err)
 	}
 	requireBuckets(t, "released", e.buckets(p.mandate), r1Released)
@@ -166,18 +166,18 @@ func TestR1ReleaseBlocksReferencePermanently(t *testing.T) {
 	}
 }
 
-// anchorRepair runs the three-person anchor repair (decision 4): Uday
-// prepares, Kaif reviews, Aakhil confirms.
+// anchorRepair runs the three-person anchor repair (decision 4): the preparer
+// prepares, the reviewer reviews, the designated confirmer approves.
 func (e *env) anchorRepair(op, evidence string) error {
 	ctx := context.Background()
-	id, err := e.eng.PrepareRepair(ctx, uday, op, engine.RepairAnchor, evidence, "anchor behind the engine")
+	id, err := e.eng.PrepareRepair(ctx, repairPreparer, op, engine.RepairAnchor, evidence, "anchor behind the engine")
 	if err != nil {
 		return err
 	}
-	if err := e.eng.ReviewRepair(ctx, kaif, op, id, true, "checked"); err != nil {
+	if err := e.eng.ReviewRepair(ctx, repairReviewer, op, id, true, "checked"); err != nil {
 		return err
 	}
-	return e.eng.ConfirmAnchorRepair(ctx, aakhil, op, id)
+	return e.eng.ConfirmAnchorRepair(ctx, repairConfirmer, op, id)
 }
 
 // Decision 4 over HTTP: the anchor repair takes a prepared and reviewed
@@ -189,18 +189,18 @@ func TestR1HTTPAnchorRepairNeedsThreePeople(t *testing.T) {
 	a := withAnchor(t, e)
 	e.httpOperators()
 	path := "/v1/dispatches/" + p.operation
-	st, body := e.call("POST", path+"/anchor-repair", "aakhil", map[string]any{"evidence_ref": "engine-export"})
+	st, body := e.call("POST", path+"/anchor-repair", "repairConfirmer", map[string]any{"evidence_ref": "engine-export"})
 	requireStatus(t, "old body", st, body, 400, "UNKNOWN_FIELD")
-	st, body = e.call("POST", path+"/repairs", "uday", map[string]any{"outcome": "ANCHOR_REPAIR", "evidence_ref": "engine-export"})
+	st, body = e.call("POST", path+"/repairs", "repairPreparer", map[string]any{"outcome": "ANCHOR_REPAIR", "evidence_ref": "engine-export"})
 	requireStatus(t, "prepare", st, body, 201, "")
 	id, _ := body["repair_id"].(string)
-	st, body = e.call("POST", path+"/anchor-repair", "aakhil", map[string]any{"repair_id": id})
+	st, body = e.call("POST", path+"/anchor-repair", "repairConfirmer", map[string]any{"repair_id": id})
 	requireStatus(t, "confirm without review", st, body, 403, "FORBIDDEN")
-	st, body = e.call("POST", path+"/repairs/"+id+"/review", "kaif", map[string]any{"approved": true})
+	st, body = e.call("POST", path+"/repairs/"+id+"/review", "repairReviewer", map[string]any{"approved": true})
 	requireStatus(t, "review", st, body, 200, "")
-	st, body = e.call("POST", path+"/repairs/"+id+"/confirm", "aakhil", nil)
+	st, body = e.call("POST", path+"/repairs/"+id+"/confirm", "repairConfirmer", nil)
 	requireStatus(t, "budget confirm of an anchor repair", st, body, 409, "REVISION_STALE")
-	st, body = e.call("POST", path+"/anchor-repair", "aakhil", map[string]any{"repair_id": id})
+	st, body = e.call("POST", path+"/anchor-repair", "repairConfirmer", map[string]any{"repair_id": id})
 	requireStatus(t, "confirm", st, body, 200, "")
 	if body["repaired"] != true || body["repair_id"] != id {
 		t.Fatalf("anchor repair %v", body)
@@ -529,7 +529,7 @@ func TestR1ObserveOnlyNeverPurchases(t *testing.T) {
 		t.Fatal("observe-only recorded a dispatch")
 	}
 	// Observe-only never writes to the destination, not even a fence
-	// (Aakhil, 30 Oct 2026): the earlier operation is only looked up and
+	// (30 Oct 2026): the earlier operation is only looked up and
 	// stays held.
 	requireExecution(t, "earlier dispatch", e.settle(earlier.operation, a.s), engine.DispatchPending)
 	if a.s.Creates() != 0 || a.s.StateOf(earlier.operation) != stub.Absent {
@@ -547,7 +547,7 @@ func TestR1ObserveOnlyNeverPurchases(t *testing.T) {
 	}
 }
 
-// Aakhil, 29 Oct 2026: the delivery check must not be optional. With a
+// 29 Oct 2026: the delivery check must not be optional. With a
 // destination configured, an action without a delivery address revision is
 // refused at evaluation and at dispatch, before anything is consumed; an
 // amendment builds it again with the revision. A delivery address the

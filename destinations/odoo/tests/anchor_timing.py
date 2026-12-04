@@ -1,5 +1,5 @@
-"""Anchor latency baseline for the module (D5 v3, "Kaif measures p50/p95";
-the anchor timeout is a contract value to agree with Uday).
+"""Anchor latency baseline for the module (D5 v3, p50/p95;
+the anchor timeout is a contract value shared with the engine).
 
 Measures, on the local sandbox:
   inside the Odoo container, with the module's own anchor.py (exactly as

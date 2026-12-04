@@ -56,7 +56,6 @@ The response does not reveal whether the operation exists.
   - `TestADR002NewlyEntitledIssuerGainsReadAccessWithoutCreatingInstruction`: an issuer that did not create the instruction gets 404 until it is entitled to the source workflow, then 200; an entitlement to a different workflow does not grant access.
 
 ## Review
-- Author: Uday
-- Kaif: approved, 2026-10-21 (non-author approval 1 of 2)
-- Aakhil: approved, 2026-10-21 (non-author approval 2 of 2). The entitlement-transition tests and tenant-wide observer/operator rationale were reviewed before this approval was recorded.
+- First independent reviewer approved, 2026-10-21 (non-author approval 1 of 2)
+- Second independent reviewer approved, 2026-10-21 (non-author approval 2 of 2). The entitlement-transition tests and tenant-wide observer/operator rationale were reviewed before this approval was recorded.
 - Verification: both `TestADR002*` tests and the three T23 scope tests passed in the release-check artifact for source commit `515fa1f52c828aa7837a15e42c2192860394cbae`. This accepts the access policy; it does not constitute patent clearance or final release acceptance.
