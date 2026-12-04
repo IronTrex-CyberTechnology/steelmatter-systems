@@ -42,7 +42,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.3" # keep in sync with versions.env GO_VERSION
+          go-version: "1.27.4" # keep in sync with versions.env GO_VERSION
           cache: true
 
       - name: Set up Node (TypeScript verifier, SDK, MCP adapter, browser demo and cross-runtime vectors)
@@ -75,6 +75,18 @@ jobs:
           set -o pipefail
           destinations/odoo/sandbox/test-engine -json > .out/odoo.json
           python3 tools/check-odoo-results.py .out/odoo.json
+
+      - name: Check manual purchasing, protected lines and named routes
+        run: python3 -I destinations/odoo/tests/coverage_test.py -v
+
+      - name: Install coverage alone and exercise ordinary purchasing
+        shell: bash
+        run: |
+          source destinations/odoo/sandbox/lib.sh
+          load_secrets
+          compose run --rm --no-deps -T -e STEELMATTER_ANCHOR_DEST_URL= odoo odoo \
+            --database=sm_coverage_ci --init=steelmatter_coverage --without-demo=all \
+            --test-enable --test-tags=/steelmatter_coverage --stop-after-init
 
       - name: Verify exported source builds independently
         env:
