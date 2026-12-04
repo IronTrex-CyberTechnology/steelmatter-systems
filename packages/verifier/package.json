@@ -4,10 +4,32 @@
   "private": true,
   "description": "Standalone verifier for Steelmatter SM-JWS-ES256-1 evidence. No engine, database or model API required.",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/IronTrex-CyberTechnology/steelmatter-systems/tree/main/packages/verifier#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IronTrex-CyberTechnology/steelmatter-systems.git",
+    "directory": "packages/verifier"
+  },
+  "bugs": {
+    "url": "https://github.com/IronTrex-CyberTechnology/steelmatter-systems/issues"
+  },
+  "keywords": [
+    "steelmatter",
+    "evidence",
+    "verifier",
+    "jws",
+    "es256",
+    "offline-verification"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "engines": {
     "node": ">=26.11.0"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -16,7 +38,10 @@
   },
   "files": [
     "dist",
-    "schemas"
+    "schemas",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

@@ -2,8 +2,8 @@
 
 Thin MCP (Model Context Protocol) adapter for the Steelmatter R0 procurement
 reference. It lets an agent act as **one assigned actor** over stdio, calling
-the API through [`@irontrex/steelmatter-sdk`](../../packages/sdk). Private
-package; not published. Simulation with synthetic data only.
+the API through [`@irontrex/steelmatter-sdk`](../../packages/sdk). Not yet
+published to npm (`"private": true`). Simulation with synthetic data only.
 
 The adapter adds no policy. The service's deterministic gate makes every
 decision; the model never sits on the admission path.

@@ -55,7 +55,7 @@ test('installed package: imports by name, typechecks a consumer and calls the AP
 
   const installed = join(app, 'node_modules', '@irontrex', 'steelmatter-sdk');
   const files = readdirSync(installed).sort();
-  assert.deepEqual(files, ['README.md', 'dist', 'package.json'], 'only built output and the README are published');
+  assert.deepEqual(files, ['LICENSE', 'NOTICE', 'README.md', 'dist', 'package.json'], 'only built output, the README and the licence files are published');
   const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
   assert.equal(manifest.dependencies, undefined, 'the SDK has no runtime dependencies');
   assert.ok(readdirSync(join(installed, 'dist')).includes('index.d.ts'), 'type declarations ship');

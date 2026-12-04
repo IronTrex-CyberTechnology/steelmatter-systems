@@ -349,3 +349,13 @@ core/db/published_test.go
 core/db/testdata/public-main-d6f730e.json
 core/db/upgrade_integration_test.go
 scripts/test-upgrade
+adapters/mcp/LICENSE
+adapters/mcp/NOTICE
+docs/npm-packages.md
+packages/sdk/LICENSE
+packages/sdk/NOTICE
+packages/verifier/LICENSE
+packages/verifier/NOTICE
+packages/verifier/README.md
+scripts/pack-npm
+tools/packnpm/pack.mjs
