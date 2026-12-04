@@ -292,7 +292,7 @@ type Proof struct {
 }
 
 // RestoreProof is the destination module's access to its restore-proof
-// record. the Odoo module writes it with the steelmatter-dest-writer
+// record. The Odoo module writes it with the steelmatter-dest-writer
 // identity; the stub connector uses the same interface. A read or write
 // error means the record is unavailable: the module must fail closed.
 type RestoreProof interface {
