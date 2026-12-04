@@ -15,7 +15,7 @@ Document 02 specifies "one Spring Boot service with logical modules and one Post
 
 | Component | Version | Notes |
 |---|---|---|
-| Go | 1.27.3 (`go.mod` `toolchain go1.27.3`) | Upgraded from 1.27.1 on 2026-10-21 for the standard-library fixes govulncheck reported (GO-2026-6603, -6605, -6607, -6608, -6610, -6611, -6612, -6613, -6617, -6809) |
+| Go | 1.27.4 (`go.mod` `toolchain go1.27.4`) | Upgraded from 1.27.1 to 1.27.3 on 2026-10-21 for the standard-library fixes govulncheck reported (GO-2026-6603, -6605, -6607, -6608, -6610, -6611, -6612, -6613, -6617, -6809), and to 1.27.4 on 2026-12-04 for GO-2026-6859 (`net/http`) |
 | PostgreSQL | 17.10, image `postgres:17.10@sha256:7958605b…3317` | Matches the local Homebrew server used for development |
 | Node | 26.11.0 | TypeScript verifier (I07) |
 | pgx | v5.11.0 | PostgreSQL driver and pool; no ORM |

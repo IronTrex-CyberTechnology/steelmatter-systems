@@ -53,7 +53,7 @@ The service is written in Go ([ADR-001](docs/adr/ADR-001-go-service.md)). Start 
 - **Distribution:** Apache-2.0 source. The TypeScript SDK, verifier and MCP adapter ship as source for local workspace builds. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the supported scope.
 
 ## Requirements
-Pinned in [versions.env](versions.env): Go 1.27.3, PostgreSQL 17.10, Node 26.11.0. Library pins are in `go.mod` and `packages/verifier/package-lock.json`.
+Pinned in [versions.env](versions.env): Go 1.27.4, PostgreSQL 17.10, Node 26.11.0. Library pins are in `go.mod` and `packages/verifier/package-lock.json`.
 
 ## Quick start
 Full walkthrough: [docs/quickstart.md](docs/quickstart.md).
