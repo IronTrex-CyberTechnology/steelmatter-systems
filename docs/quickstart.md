@@ -3,7 +3,7 @@
 Run the synthetic R0 procurement reference first, then evaluate the R1 Odoo sandbox separately. Neither walkthrough needs a production service, production credential or model API.
 
 ## Requirements
-- Go 1.27.3 and PostgreSQL 17.10 (pinned in `versions.env`).
+- Go 1.27.4 and PostgreSQL 17.10 (pinned in `versions.env`).
 - Node 26.11.0 for offline evidence verification and the TypeScript packages.
 - No local PostgreSQL? With Docker running, `scripts/dev-postgres` starts the pinned image and prints the URL to export.
 

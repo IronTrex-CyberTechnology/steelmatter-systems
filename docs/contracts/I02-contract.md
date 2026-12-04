@@ -8,7 +8,7 @@ This document pins the behaviour the I02 checklist asks for. Each section names 
 
 | Component | Version | Where |
 |---|---|---|
-| Go / PostgreSQL / Node | 1.27.3 / 17.10 / 26.11.0 | `versions.env` |
+| Go / PostgreSQL / Node | 1.27.4 / 17.10 / 26.11.0 | `versions.env` |
 | pgx | v5.11.0 | `go.mod` |
 | JWS (Go) | `github.com/go-jose/go-jose/v4` v4.1.5 | `go.mod` |
 | RFC 8785 (Go) | `github.com/gowebpki/jcs` v1.0.2 | `go.mod` |

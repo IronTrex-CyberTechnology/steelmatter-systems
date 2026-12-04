@@ -99,6 +99,7 @@ core/db/migrations/0016_r1_supplier_sync.sql
 core/db/migrations/0017_r1_approvals.sql
 core/db/migrations/0018_r1_changed_order_flag.sql
 core/db/migrations/0019_r1_recovery_supersede.sql
+core/db/migrations/0020_r1_approval_config_order.sql
 core/db/provision.go
 core/db/roles.go
 core/dbtest/anchor.go

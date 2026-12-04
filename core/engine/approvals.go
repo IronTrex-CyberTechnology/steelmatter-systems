@@ -85,6 +85,9 @@ func (e *Engine) RecordApproval(ctx context.Context, p auth.Principal, r Approva
 			WHERE tenant_id = $1 AND instruction_id = $2 FOR UPDATE`, p.Tenant, r.InstructionID).Scan(&actor, &issuer, &current); err != nil {
 			return err
 		}
+		if err := shareApprovalConfig(ctx, tx); err != nil {
+			return err
+		}
 		entitled, err := approverEntitled(ctx, tx, p.Tenant, p.ID)
 		if err != nil {
 			return err
@@ -144,6 +147,17 @@ func (e *Engine) RecordApproval(ctx context.Context, p auth.Principal, r Approva
 	return view, nil
 }
 
+// shareApprovalConfig orders this transaction against changes to approval
+// policies, approver entitlements and principal status (migration 0020).
+// Those changes take the same advisory lock exclusively, so after this call
+// the configuration read by this transaction cannot change before it ends,
+// and a change that was already under way has committed and is visible to
+// the next statement. It must run before the configuration is read.
+func shareApprovalConfig(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('steelmatter.approval_config', 0))`)
+	return err
+}
+
 func approverEntitled(ctx context.Context, tx pgx.Tx, tenant, principal string) (bool, error) {
 	var ok bool
 	err := tx.QueryRow(ctx, `SELECT e.enabled AND p.enabled AND p.tenant_id = e.tenant_id FROM steelmatter.approver_entitlements e
@@ -158,9 +172,14 @@ func approverEntitled(ctx context.Context, tx pgx.Tx, tenant, principal string) 
 // approvalDenial returns the deny reason and message when the tenant's
 // policy requires an approval for this action and no current one exists, or
 // "" when the action may proceed. Called by evaluation and admission under the mandate,
-// instruction and action revision locks.
+// instruction and action revision locks. It holds the approval configuration
+// in share mode until the transaction ends, so a revocation or a stricter
+// threshold cannot commit between this check and the caller's commit.
 func approvalDenial(ctx context.Context, tx pgx.Tx, tenant, instructionID string, revision int64, actionDigest string,
 	amount, liveSupplierRev int64, m *mandateRow, actor string) (reason, msg string, err error) {
+	if err = shareApprovalConfig(ctx, tx); err != nil {
+		return "", "", err
+	}
 	var above int64
 	err = tx.QueryRow(ctx, `SELECT approval_above_minor FROM steelmatter.approval_policies WHERE tenant_id = $1`, tenant).Scan(&above)
 	if errors.Is(err, pgx.ErrNoRows) {
