@@ -42,7 +42,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.27.3" # keep in sync with versions.env GO_VERSION
+          go-version: "1.27.4" # keep in sync with versions.env GO_VERSION
           cache: true
 
       - name: Set up Node (TypeScript verifier, SDK, MCP adapter, browser demo and cross-runtime vectors)
@@ -61,6 +61,12 @@ jobs:
           STEELMATTER_TEST_ADMIN_URL: postgres://postgres:ci-disposable@localhost:5432/postgres?sslmode=disable
           GOTOOLCHAIN: local
         run: scripts/ci
+
+      - name: Upgrade a database created by public main d6f730e and compare with a fresh installation
+        env:
+          STEELMATTER_TEST_ADMIN_URL: postgres://postgres:ci-disposable@localhost:5432/postgres?sslmode=disable
+          GOTOOLCHAIN: local
+        run: scripts/test-upgrade
 
       - name: Start isolated real Odoo and recovery anchor
         env:

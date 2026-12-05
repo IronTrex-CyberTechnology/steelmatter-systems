@@ -32,9 +32,9 @@ import (
 // anchor is never restored.
 
 var (
-	uday   = auth.Principal{ID: "uday", Tenant: tenant, Kind: auth.Operator}
-	kaif   = auth.Principal{ID: "kaif", Tenant: tenant, Kind: auth.Operator}
-	aakhil = auth.Principal{ID: "aakhil", Tenant: tenant, Kind: auth.Operator}
+	repairPreparer  = auth.Principal{ID: "repairPreparer", Tenant: tenant, Kind: auth.Operator}
+	repairReviewer  = auth.Principal{ID: "repairReviewer", Tenant: tenant, Kind: auth.Operator}
+	repairConfirmer = auth.Principal{ID: "repairConfirmer", Tenant: tenant, Kind: auth.Operator}
 )
 
 type anchored struct {
@@ -54,7 +54,7 @@ func withAnchor(t *testing.T, e *env) *anchored {
 		t.Fatal(err)
 	}
 	e.eng.Connector = a.s
-	e.eng.RepairReviewers, e.eng.RepairConfirmers = []string{"kaif"}, []string{"aakhil"}
+	e.eng.RepairReviewers, e.eng.RepairConfirmers = []string{"repairReviewer"}, []string{"repairConfirmer"}
 	return a
 }
 
@@ -413,8 +413,8 @@ func TestD5EngineRestoredBeforeUnsentDispatch(t *testing.T) {
 
 // Case G with the HELD rule: the engine and Odoo are both restored after a
 // lost-reply create whose CREATE_DONE was lost. The operation is rebuilt and
-// ends HELD; writes stay off until Uday records the finding, then resume
-// while it stays held. Only Kaif's review plus Aakhil's confirmation, after
+// ends HELD; writes stay off until the preparer records the finding, then resume
+// while it stays held. Only the independent review plus the designated confirmer's confirmation, after
 // the recovery checks pass, moves the amount.
 func TestD5BothRestoredHeldRuleAndRepair(t *testing.T) {
 	e := newR1Env(t)
@@ -447,19 +447,19 @@ func TestD5BothRestoredHeldRuleAndRepair(t *testing.T) {
 	if g.Passed || gateCheck(g, "HELD_RULE").Passed || a.writes().Enabled {
 		t.Fatalf("gate passed without a HELD finding: %+v", g)
 	}
-	if _, err := e.eng.RecordHeldFinding(ctx, uday, p.operation, "Odoo restore erased an order created after a lost reply; outcome unknown",
+	if _, err := e.eng.RecordHeldFinding(ctx, repairPreparer, p.operation, "Odoo restore erased an order created after a lost reply; outcome unknown",
 		"incident-2026-10-28/odoo-backup-and-supplier-email"); err != nil {
 		t.Fatal(err)
 	}
 	requireBuckets(t, "a finding alone moves nothing", e.buckets(p.mandate), r1Unresolved)
-	repairID, err := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairCommit, "supplier-confirmation-PO-erased.pdf", "supplier confirmed delivery")
+	repairID, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairCommit, "supplier-confirmation-PO-erased.pdf", "supplier confirmed delivery")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.eng.ReviewRepair(ctx, kaif, p.operation, repairID, true, "evidence checked against Odoo logs"); err != nil {
+	if err := e.eng.ReviewRepair(ctx, repairReviewer, p.operation, repairID, true, "evidence checked against Odoo logs"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, repairID, a.s); err == nil {
+	if _, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, repairID, a.s); err == nil {
 		t.Fatal("a repair was confirmed while writes were off")
 	}
 
@@ -472,24 +472,24 @@ func TestD5BothRestoredHeldRuleAndRepair(t *testing.T) {
 	requireBuckets(t, "still held after resume", e.buckets(p.mandate), r1Unresolved)
 
 	// Separation of duties.
-	if err := e.eng.ReviewRepair(ctx, uday, p.operation, repairID, true, "self"); err == nil {
+	if err := e.eng.ReviewRepair(ctx, repairPreparer, p.operation, repairID, true, "self"); err == nil {
 		t.Fatal("the preparer reviewed")
 	}
-	if _, err := e.eng.ConfirmRepair(ctx, kaif, p.operation, repairID, a.s); err == nil {
+	if _, err := e.eng.ConfirmRepair(ctx, repairReviewer, p.operation, repairID, a.s); err == nil {
 		t.Fatal("the reviewer confirmed")
 	}
-	e.eng.RepairConfirmers = []string{"aakhil", "kaif"}
-	if _, err := e.eng.ConfirmRepair(ctx, kaif, p.operation, repairID, a.s); err == nil {
+	e.eng.RepairConfirmers = []string{"repairConfirmer", "repairReviewer"}
+	if _, err := e.eng.ConfirmRepair(ctx, repairReviewer, p.operation, repairID, a.s); err == nil {
 		t.Fatal("a confirmer who also reviewed confirmed")
 	}
-	e.eng.RepairConfirmers = []string{"aakhil"}
+	e.eng.RepairConfirmers = []string{"repairConfirmer"}
 
-	d, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, repairID, a.s)
+	d, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, repairID, a.s)
 	if err != nil || d.Execution != engine.DispatchCommitted {
 		t.Fatalf("confirm: %+v %v", d, err)
 	}
 	requireBuckets(t, "committed by the confirmed repair", e.buckets(p.mandate), r1Committed)
-	if d, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, repairID, a.s); err != nil || d.Execution != engine.DispatchCommitted {
+	if d, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, repairID, a.s); err != nil || d.Execution != engine.DispatchCommitted {
 		t.Fatalf("retry must return the same confirmed result: %+v %v", d, err)
 	}
 	if a.count(anchor.RepairConfirmed) != 1 || a.count(anchor.OperatorFinding) != 1 {
@@ -499,7 +499,7 @@ func TestD5BothRestoredHeldRuleAndRepair(t *testing.T) {
 }
 
 // A repair that releases: an unreviewed or rejected repair never moves
-// budget; an approved one confirmed by Aakhil releases the held amount, and
+// budget; an approved one confirmed by the designated confirmer releases the held amount, and
 // only because the anchor proves no create was attempted (decision 3).
 func TestD5RepairReleaseNeedsApprovedReview(t *testing.T) {
 	e := newR1Env(t)
@@ -508,30 +508,30 @@ func TestD5RepairReleaseNeedsApprovedReview(t *testing.T) {
 	ctx := context.Background()
 	mustDispatch(t, e, p)
 	e.heldNeverSent(p.operation, a.s)
-	if _, err := e.eng.RecordHeldFinding(ctx, uday, p.operation, "held after restore", "ticket-1"); err != nil {
+	if _, err := e.eng.RecordHeldFinding(ctx, repairPreparer, p.operation, "held after restore", "ticket-1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.eng.PrepareRepair(ctx, uday, p.operation, "REFUND", "e", ""); err == nil {
+	if _, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, "REFUND", "e", ""); err == nil {
 		t.Fatal("unknown repair outcome")
 	}
-	id, err := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairRelease, "supplier-says-no-order.pdf", "no order received")
+	id, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairRelease, "supplier-says-no-order.pdf", "no order received")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err == nil {
+	if _, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err == nil {
 		t.Fatal("confirmed without a review")
 	}
-	if err := e.eng.ReviewRepair(ctx, kaif, p.operation, id, false, "evidence incomplete"); err != nil {
+	if err := e.eng.ReviewRepair(ctx, repairReviewer, p.operation, id, false, "evidence incomplete"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err == nil {
+	if _, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err == nil {
 		t.Fatal("confirmed a rejected repair")
 	}
 	requireBuckets(t, "still held", e.buckets(p.mandate), r1Unresolved)
-	if err := e.eng.ReviewRepair(ctx, kaif, p.operation, id, true, "now complete"); err != nil {
+	if err := e.eng.ReviewRepair(ctx, repairReviewer, p.operation, id, true, "now complete"); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err != nil || d.Execution != engine.DispatchFenced {
+	if d, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err != nil || d.Execution != engine.DispatchFenced {
 		t.Fatalf("confirm: %+v %v", d, err)
 	}
 	requireBuckets(t, "released", e.buckets(p.mandate), r1Released)
@@ -539,7 +539,7 @@ func TestD5RepairReleaseNeedsApprovedReview(t *testing.T) {
 
 // Case E: Odoo alone is restored and a committed order disappears. Writes
 // stop; the operation gets a BLOCK and a flag but stays committed (no
-// refund); writes resume once Uday records the finding; a retry can never
+// refund); writes resume once the preparer records the finding; a retry can never
 // create a second order.
 func TestD5OdooRestoredCommittedOrderMissing(t *testing.T) {
 	e := newR1Env(t)
@@ -565,7 +565,7 @@ func TestD5OdooRestoredCommittedOrderMissing(t *testing.T) {
 	if g := a.gate(); g.Passed {
 		t.Fatal("gate passed without a finding for the missing order")
 	}
-	if _, err := e.eng.RecordHeldFinding(context.Background(), uday, p.operation, "order erased by an Odoo restore", "odoo-restore-log"); err != nil {
+	if _, err := e.eng.RecordHeldFinding(context.Background(), repairPreparer, p.operation, "order erased by an Odoo restore", "odoo-restore-log"); err != nil {
 		t.Fatal(err)
 	}
 	if g := a.gate(); !g.Resumed {
@@ -611,7 +611,7 @@ func TestD5OdooRestoredAfterFenceDelayedRequestRefused(t *testing.T) {
 }
 
 // The anchor behind the engine database: writes stop, and the gate fails
-// until Aakhil confirms the anchor repair.
+// until the designated confirmer approves the anchor repair.
 func TestD5AnchorBehindNeedsConfirmedRepair(t *testing.T) {
 	e := newR1Env(t)
 	p := e.permitted()
@@ -625,39 +625,39 @@ func TestD5AnchorBehindNeedsConfirmedRepair(t *testing.T) {
 	if g := a.gate(); g.Passed || gateCheck(g, "ANCHOR_NOT_BEHIND").Passed {
 		t.Fatalf("gate %+v", g)
 	}
-	// Decision 4: Uday prepares, Kaif reviews, Aakhil confirms.
+	// Decision 4: the preparer submits evidence, the reviewer reviews, the designated confirmer approves.
 	ctx := context.Background()
-	id, err := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairAnchor, "engine-db-export-2026-10-28", "anchor behind")
+	id, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairAnchor, "engine-db-export-2026-10-28", "anchor behind")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.eng.ConfirmAnchorRepair(ctx, aakhil, p.operation, id); err == nil {
+	if err := e.eng.ConfirmAnchorRepair(ctx, repairConfirmer, p.operation, id); err == nil {
 		t.Fatal("anchor repaired without a review")
 	}
-	if err := e.eng.ReviewRepair(ctx, uday, p.operation, id, true, "self"); err == nil {
+	if err := e.eng.ReviewRepair(ctx, repairPreparer, p.operation, id, true, "self"); err == nil {
 		t.Fatal("the preparer reviewed")
 	}
-	if err := e.eng.ReviewRepair(ctx, kaif, p.operation, id, true, "export matches"); err != nil {
+	if err := e.eng.ReviewRepair(ctx, repairReviewer, p.operation, id, true, "export matches"); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.eng.ConfirmAnchorRepair(ctx, kaif, p.operation, id); err == nil {
+	if err := e.eng.ConfirmAnchorRepair(ctx, repairReviewer, p.operation, id); err == nil {
 		t.Fatal("a non-confirmer repaired the anchor")
 	}
-	e.eng.RepairConfirmers = []string{"aakhil", "kaif"}
-	if err := e.eng.ConfirmAnchorRepair(ctx, kaif, p.operation, id); err == nil {
+	e.eng.RepairConfirmers = []string{"repairConfirmer", "repairReviewer"}
+	if err := e.eng.ConfirmAnchorRepair(ctx, repairReviewer, p.operation, id); err == nil {
 		t.Fatal("the reviewer confirmed")
 	}
-	e.eng.RepairConfirmers = []string{"aakhil"}
-	if _, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err == nil {
+	e.eng.RepairConfirmers = []string{"repairConfirmer"}
+	if _, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err == nil {
 		t.Fatal("an anchor repair was confirmed as a budget repair")
 	}
-	if err := e.eng.ConfirmAnchorRepair(ctx, aakhil, p.operation, id); err != nil {
+	if err := e.eng.ConfirmAnchorRepair(ctx, repairConfirmer, p.operation, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.eng.ConfirmAnchorRepair(ctx, aakhil, p.operation, id); err != nil {
+	if err := e.eng.ConfirmAnchorRepair(ctx, repairConfirmer, p.operation, id); err != nil {
 		t.Fatalf("repeat: %v", err)
 	}
-	if _, err := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairAnchor, "again", ""); err == nil {
+	if _, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairAnchor, "again", ""); err == nil {
 		t.Fatal("prepared an anchor repair for an operation the anchor already has")
 	}
 	// The repaired intent carries the same action facts Dispatch records.
@@ -859,18 +859,22 @@ func TestD5ConcurrentRepairConfirmationsMoveOnce(t *testing.T) {
 	ctx := context.Background()
 	mustDispatch(t, e, p)
 	e.heldNeverSent(p.operation, a.s)
-	if _, err := e.eng.RecordHeldFinding(ctx, uday, p.operation, "f", "ev"); err != nil {
+	if _, err := e.eng.RecordHeldFinding(ctx, repairPreparer, p.operation, "f", "ev"); err != nil {
 		t.Fatal(err)
 	}
-	id, _ := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairRelease, "ev", "s")
-	if err := e.eng.ReviewRepair(ctx, kaif, p.operation, id, true, "ok"); err != nil {
+	id, _ := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairRelease, "ev", "s")
+	if err := e.eng.ReviewRepair(ctx, repairReviewer, p.operation, id, true, "ok"); err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 4)
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); _, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); errs <- err }()
+		go func() {
+			defer wg.Done()
+			_, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s)
+			errs <- err
+		}()
 	}
 	wg.Wait()
 	close(errs)
@@ -920,7 +924,7 @@ func (e *env) destActionForPermit(p permitted) connector.Action {
 // Case C: Odoo holds an order that neither the anchor nor the engine knows
 // (both lost it). It is rebuilt from the engine's own permit for that
 // op_ref, verified against the order and committed; writes stay off until
-// Aakhil confirms the anchor repair, then resume.
+// the designated confirmer approves the anchor repair, then resume.
 func TestD5CaseCOrderOnlyOdooKnowsIsRebuilt(t *testing.T) {
 	e := newR1Env(t)
 	a := withAnchor(t, e)
@@ -981,7 +985,7 @@ func TestD5CaseCUnattributableOrdersKeepTheGateClosed(t *testing.T) {
 // Both restored after a committed order whose CREATE_DONE survived: one
 // reconciliation pass rebuilds the operation, commits it from CREATE_DONE,
 // and, because the order is gone from Odoo, writes its BLOCK and flags it
-// (case E). The gate stays closed until Uday records the finding.
+// (case E). The gate stays closed until the preparer records the finding.
 func TestD5BothRestoredAfterCommitWithCreateDone(t *testing.T) {
 	e := newR1Env(t)
 	a := withAnchor(t, e)
@@ -1006,7 +1010,7 @@ func TestD5BothRestoredAfterCommitWithCreateDone(t *testing.T) {
 	if g := a.gate(); g.Passed || gateCheck(g, "HELD_RULE").Passed {
 		t.Fatalf("gate passed without the finding: %+v", g)
 	}
-	if _, err := e.eng.RecordHeldFinding(context.Background(), uday, p.operation, "order erased when both stores were restored", "restore-log"); err != nil {
+	if _, err := e.eng.RecordHeldFinding(context.Background(), repairPreparer, p.operation, "order erased when both stores were restored", "restore-log"); err != nil {
 		t.Fatal(err)
 	}
 	if g := a.gate(); !g.Resumed {

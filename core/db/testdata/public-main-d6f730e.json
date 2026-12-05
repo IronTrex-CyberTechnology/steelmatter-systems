@@ -1,0 +1,108 @@
+{
+ "line": "public-main",
+ "about": "public main (steelmatter-systems): 0001 to 0019 and its own 0020",
+ "repository": "IronTrex-CyberTechnology/steelmatter-systems",
+ "commit": "d6f730ecff8d4b9ac8739289c3947baf97c4a569",
+ "migrations": [
+  {
+   "version": 1,
+   "name": "0001_foundation.sql",
+   "sha256": "73000c2015b1c6ed548da77855ee4e8f716d3a603dbb7557c5492111b9019c1a"
+  },
+  {
+   "version": 2,
+   "name": "0002_core_schema.sql",
+   "sha256": "3a52158c6ac025d422150308d1b647032ab023ec3b4c223929705a69336eaf70"
+  },
+  {
+   "version": 3,
+   "name": "0003_engine.sql",
+   "sha256": "f0baae8ec66ad09cd46b08ce7df79566b0c41e277893ea4fb223344dc5d0515b"
+  },
+  {
+   "version": 4,
+   "name": "0004_observations.sql",
+   "sha256": "07750108882ca3e0057a3ca4f5669698e7af31379d8c866dc18f3a9d10e48b35"
+  },
+  {
+   "version": 5,
+   "name": "0005_immutability.sql",
+   "sha256": "2a791492566750d7a25179db9e5b5db5b611c7d526b28ec872b891b9e9d48cdf"
+  },
+  {
+   "version": 6,
+   "name": "0006_observer_read_set.sql",
+   "sha256": "b50e96ccb9656ad144f353d08303515afaba07d7dc5cda871bb22959492323b6"
+  },
+  {
+   "version": 7,
+   "name": "0007_accounting_fixtures.sql",
+   "sha256": "393b1a97346981dbf53160b511e4a8b0c178a5cf492da5726b6dce0666a97397"
+  },
+  {
+   "version": 8,
+   "name": "0008_worker_backoff.sql",
+   "sha256": "4a1dcca65b86bc00b472e84d24bb8c6498a69b4d04c30c203b6577dc7c7c7b13"
+  },
+  {
+   "version": 9,
+   "name": "0009_release_reason_key_retired.sql",
+   "sha256": "9adcde185c604caca44e1d7fd7e805d82da35192e96df7e186ff108db299c96f"
+  },
+  {
+   "version": 10,
+   "name": "0010_r1_dispatches.sql",
+   "sha256": "8edc44f7252337e78df7891cfe5b2cb074fb9c19f325704eab286555e4eac07f"
+  },
+  {
+   "version": 11,
+   "name": "0011_r1_workers_outbox.sql",
+   "sha256": "e11f17726fa1f92d98b88d8f592c03403cbf8b1f48f102eff30ef43c72216a91"
+  },
+  {
+   "version": 12,
+   "name": "0012_r1_recovery.sql",
+   "sha256": "70109cd5d87ef8b810eaa20e434431ec02c21c7a71d5e43661959d61efa74406"
+  },
+  {
+   "version": 13,
+   "name": "0013_repair_replay.sql",
+   "sha256": "81d5829094ea2d747fee6c74ab84894473d0a0f566a9fbf9cf611b2455199f14"
+  },
+  {
+   "version": 14,
+   "name": "0014_r1_evidence.sql",
+   "sha256": "888409cc77a37164c18464908afc139f8d4001736ff9983f54ec3eded68c2f7f"
+  },
+  {
+   "version": 15,
+   "name": "0015_r1_deleted_order_flag.sql",
+   "sha256": "eb0adc78feed5e11fef04e67be1959df52459019e9808d4a3a95770f08d11454"
+  },
+  {
+   "version": 16,
+   "name": "0016_r1_supplier_sync.sql",
+   "sha256": "ce0ed66b2f5045223d08ffe9a8a107640e5daaa45775a5a58d872cc424161d74"
+  },
+  {
+   "version": 17,
+   "name": "0017_r1_approvals.sql",
+   "sha256": "d604ae64209df8ccf657ecb629ef66c5b605ff5a251aa2715863c4ec93cbef56"
+  },
+  {
+   "version": 18,
+   "name": "0018_r1_changed_order_flag.sql",
+   "sha256": "3d145949ceb12c40b675f23e34de22454a635491c38671e1fcc451cda582d755"
+  },
+  {
+   "version": 19,
+   "name": "0019_r1_recovery_supersede.sql",
+   "sha256": "74f74af89d1451b15d4e433e1e4f0ef311b380f1a5f950201f0797365fdfab1d"
+  },
+  {
+   "version": 20,
+   "name": "0020_r1_approval_config_order.sql",
+   "sha256": "ebfd32ef2be6c6f4c588f0805f008f3057a3a3e0430adca4a2a29938a5551413"
+  }
+ ]
+}

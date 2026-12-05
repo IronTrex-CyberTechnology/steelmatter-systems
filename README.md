@@ -17,7 +17,7 @@
 | Credential rotation | The intended credential, replacement and observed cutover | Staging sandbox |
 | Purchasing | Approved order terms, shared spending capacity and recovery of a single order after a lost reply | Runnable public R1 reference with a separate destination test suite |
 
-The public download is the R1 developer preview. The deployment example and other engineering sandboxes illustrate the wider Module 1 build. Enterprise qualification applies to the named workflow, connector version and customer environment tested. IronTrex plans to publish the next **open-source core** release on **20 November 2026**.
+The public download is the R1 developer preview. The deployment example and other engineering sandboxes illustrate the wider Module 1 build. Enterprise qualification applies to the named workflow, connector version and customer environment tested.
 
 ## Verified results
 
@@ -53,7 +53,7 @@ The service is written in Go ([ADR-001](docs/adr/ADR-001-go-service.md)). Start 
 - **Distribution:** Apache-2.0 source. The TypeScript SDK, verifier and MCP adapter ship as source for local workspace builds. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the supported scope.
 
 ## Requirements
-Pinned in [versions.env](versions.env): Go 1.27.3, PostgreSQL 17.10, Node 26.11.0. Library pins are in `go.mod` and `packages/verifier/package-lock.json`.
+Pinned in [versions.env](versions.env): Go 1.27.4, PostgreSQL 17.10, Node 26.11.0. Library pins are in `go.mod` and `packages/verifier/package-lock.json`.
 
 ## Quick start
 Full walkthrough: [docs/quickstart.md](docs/quickstart.md).

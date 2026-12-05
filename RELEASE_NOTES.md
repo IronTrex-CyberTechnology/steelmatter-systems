@@ -4,7 +4,7 @@ R1 is the first public implementation of Steelmatter’s action safety runtime. 
 
 ## Release direction
 
-The next planned publication is the open-source core of Module 1 on **20 November 2026**. IronTrex offers customer-specific integration, staging qualification, managed deployment and support separately. The checks below apply to the published R1 build.
+The next planned publication is the open-source core of Module 1. IronTrex offers customer-specific integration, staging qualification, managed deployment and support separately. The checks below apply to the published R1 build.
 
 ## R1 deployment
 

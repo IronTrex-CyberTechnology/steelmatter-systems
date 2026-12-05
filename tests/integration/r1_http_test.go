@@ -26,7 +26,7 @@ func (e *env) addPrincipal(id, kind string) {
 }
 
 func (e *env) httpOperators() {
-	for _, id := range []string{"uday", "kaif", "aakhil"} {
+	for _, id := range []string{"repairPreparer", "repairReviewer", "repairConfirmer"} {
 		e.addPrincipal(id, "OPERATOR")
 	}
 }
@@ -107,7 +107,7 @@ func TestR1HTTPRecoveryHeldRuleAndRepair(t *testing.T) {
 	requireStatus(t, "dispatch", st, body, 201, "")
 	a.s.DropNextReplies(p.operation, 1)
 	a.s.LoseNextCreateDone(p.operation, 1)
-	st, body = e.call("POST", path+"/settle", "uday", nil)
+	st, body = e.call("POST", path+"/settle", "repairPreparer", nil)
 	requireStatus(t, "settle", st, body, 200, "")
 	if body["execution"] != engine.DispatchUnresolved {
 		t.Fatalf("lost reply: %v", body)
@@ -117,7 +117,7 @@ func TestR1HTTPRecoveryHeldRuleAndRepair(t *testing.T) {
 
 	st, body = e.call("POST", "/v1/recovery/check", "observer-a", nil)
 	requireStatus(t, "observer runs check", st, body, 403, "FORBIDDEN")
-	st, body = e.call("POST", "/v1/recovery/check", "uday", nil)
+	st, body = e.call("POST", "/v1/recovery/check", "repairPreparer", nil)
 	requireStatus(t, "check", st, body, 200, "")
 	if body["writes_disabled"] != true || len(body["signals"].([]any)) == 0 {
 		t.Fatalf("restore not detected: %v", body)
@@ -128,7 +128,7 @@ func TestR1HTTPRecoveryHeldRuleAndRepair(t *testing.T) {
 		t.Fatalf("writes still on: %v", body)
 	}
 
-	st, body = e.call("POST", "/v1/recovery/reconcile", "uday", map[string]any{})
+	st, body = e.call("POST", "/v1/recovery/reconcile", "repairPreparer", map[string]any{})
 	requireStatus(t, "reconcile", st, body, 200, "")
 	if len(body["recreated"].([]any)) != 1 || e.dispatchStatus(p.operation) != engine.DispatchHeld {
 		t.Fatalf("reconcile %v, status %s", body, e.dispatchStatus(p.operation))
@@ -150,7 +150,7 @@ func TestR1HTTPRecoveryHeldRuleAndRepair(t *testing.T) {
 	}
 	requireBuckets(t, "held", e.buckets(p.mandate), r1Unresolved)
 
-	st, body = e.call("POST", "/v1/recovery/resume", "uday", nil)
+	st, body = e.call("POST", "/v1/recovery/resume", "repairPreparer", nil)
 	requireStatus(t, "gate without finding", st, body, 200, "")
 	if body["passed"] != false || body["resumed"] != false {
 		t.Fatalf("gate passed without a HELD finding: %v", body)
@@ -158,17 +158,17 @@ func TestR1HTTPRecoveryHeldRuleAndRepair(t *testing.T) {
 
 	st, body = e.call("POST", path+"/findings", "agent-a", map[string]any{"finding": "x", "evidence_ref": "y"})
 	requireStatus(t, "actor records finding", st, body, 403, "FORBIDDEN")
-	st, body = e.call("POST", path+"/findings", "uday", map[string]any{"finding": ""})
+	st, body = e.call("POST", path+"/findings", "repairPreparer", map[string]any{"finding": ""})
 	requireStatus(t, "finding missing evidence", st, body, 400, "SCHEMA_VIOLATION")
-	st, body = e.call("POST", path+"/findings", "uday", map[string]any{
+	st, body = e.call("POST", path+"/findings", "repairPreparer", map[string]any{
 		"finding":      "Odoo restore erased an order created after a lost reply; outcome unknown",
 		"evidence_ref": "incident-2026-10-28/odoo-backup-and-supplier-email"})
 	requireStatus(t, "finding", st, body, 201, "")
 	requireBuckets(t, "a finding alone moves nothing", e.buckets(p.mandate), r1Unresolved)
 
-	st, body = e.call("POST", path+"/repairs", "uday", map[string]any{"outcome": "REFUND", "evidence_ref": "e"})
+	st, body = e.call("POST", path+"/repairs", "repairPreparer", map[string]any{"outcome": "REFUND", "evidence_ref": "e"})
 	requireStatus(t, "bad outcome", st, body, 400, "SCHEMA_VIOLATION")
-	st, body = e.call("POST", path+"/repairs", "uday", map[string]any{
+	st, body = e.call("POST", path+"/repairs", "repairPreparer", map[string]any{
 		"outcome": "COMMIT", "evidence_ref": "supplier-confirmation-PO-erased.pdf", "summary": "supplier confirmed delivery"})
 	requireStatus(t, "prepare", st, body, 201, "")
 	repairID, _ := body["repair_id"].(string)
@@ -177,20 +177,20 @@ func TestR1HTTPRecoveryHeldRuleAndRepair(t *testing.T) {
 	}
 	rpath := path + "/repairs/" + repairID
 
-	st, body = e.call("POST", rpath+"/review", "uday", map[string]any{"approved": true})
+	st, body = e.call("POST", rpath+"/review", "repairPreparer", map[string]any{"approved": true})
 	requireStatus(t, "preparer reviews", st, body, 403, "FORBIDDEN")
-	st, body = e.call("POST", rpath+"/review", "kaif", map[string]any{"approved": "yes"})
+	st, body = e.call("POST", rpath+"/review", "repairReviewer", map[string]any{"approved": "yes"})
 	requireStatus(t, "approved must be boolean", st, body, 400, "SCHEMA_VIOLATION")
-	st, body = e.call("POST", rpath+"/review", "kaif", map[string]any{"approved": true, "note": "evidence checked against Odoo logs"})
+	st, body = e.call("POST", rpath+"/review", "repairReviewer", map[string]any{"approved": true, "note": "evidence checked against Odoo logs"})
 	requireStatus(t, "review", st, body, 200, "")
 	if body["approved"] != true {
 		t.Fatalf("review %v", body)
 	}
 
-	st, body = e.call("POST", rpath+"/confirm", "aakhil", nil)
+	st, body = e.call("POST", rpath+"/confirm", "repairConfirmer", nil)
 	requireStatus(t, "confirm while writes off", st, body, 403, "FORBIDDEN")
 
-	st, body = e.call("POST", "/v1/recovery/resume", "uday", nil)
+	st, body = e.call("POST", "/v1/recovery/resume", "repairPreparer", nil)
 	requireStatus(t, "gate", st, body, 200, "")
 	if body["resumed"] != true {
 		t.Fatalf("gate with the HELD rule met: %v", body)
@@ -199,15 +199,15 @@ func TestR1HTTPRecoveryHeldRuleAndRepair(t *testing.T) {
 		t.Fatal("resuming writes settled a HELD operation")
 	}
 
-	st, body = e.call("POST", rpath+"/confirm", "kaif", nil)
+	st, body = e.call("POST", rpath+"/confirm", "repairReviewer", nil)
 	requireStatus(t, "reviewer confirms", st, body, 403, "FORBIDDEN")
-	st, body = e.call("POST", rpath+"/confirm", "aakhil", nil)
+	st, body = e.call("POST", rpath+"/confirm", "repairConfirmer", nil)
 	requireStatus(t, "confirm", st, body, 200, "")
 	if body["execution"] != engine.DispatchCommitted {
 		t.Fatalf("confirm %v", body)
 	}
 	requireBuckets(t, "committed by the confirmed repair", e.buckets(p.mandate), r1Committed)
-	st, body = e.call("POST", rpath+"/confirm", "aakhil", nil)
+	st, body = e.call("POST", rpath+"/confirm", "repairConfirmer", nil)
 	requireStatus(t, "confirm twice", st, body, 200, "")
 	if body["execution"] != engine.DispatchCommitted {
 		t.Fatalf("idempotent confirmation %v", body)
@@ -225,17 +225,17 @@ func TestR1HTTPUnconfiguredIsUnavailable(t *testing.T) {
 	e := newEnv(t)
 	e.httpOperators()
 	for _, c := range []struct{ method, path, who string }{
-		{"POST", "/v1/dispatches/op-1/settle", "uday"},
-		{"POST", "/v1/recovery/check", "uday"},
-		{"POST", "/v1/recovery/reconcile", "uday"},
-		{"POST", "/v1/recovery/resume", "uday"},
+		{"POST", "/v1/dispatches/op-1/settle", "repairPreparer"},
+		{"POST", "/v1/recovery/check", "repairPreparer"},
+		{"POST", "/v1/recovery/reconcile", "repairPreparer"},
+		{"POST", "/v1/recovery/resume", "repairPreparer"},
 		{"GET", "/v1/recovery/write-state", "observer-a"},
-		{"POST", "/v1/dispatches/op-1/repairs/rep-1/confirm", "aakhil"},
+		{"POST", "/v1/dispatches/op-1/repairs/rep-1/confirm", "repairConfirmer"},
 	} {
 		st, body := e.call(c.method, c.path, c.who, nil)
 		requireStatus(t, c.method+" "+c.path, st, body, 503, "SERVICE_UNAVAILABLE")
 	}
-	st, body := e.call("POST", "/v1/dispatches/op-1/findings", "uday", map[string]any{"finding": "f", "evidence_ref": "e"})
+	st, body := e.call("POST", "/v1/dispatches/op-1/findings", "repairPreparer", map[string]any{"finding": "f", "evidence_ref": "e"})
 	requireStatus(t, "finding without anchor", st, body, 503, "SERVICE_UNAVAILABLE")
 	st, body = e.call("POST", "/v1/recovery/check", "", nil)
 	requireStatus(t, "no credential", st, body, 401, "UNAUTHENTICATED")

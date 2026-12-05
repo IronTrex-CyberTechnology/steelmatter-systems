@@ -1,0 +1,42 @@
+# @irontrex/steelmatter-verifier
+
+Standalone verifier for Steelmatter `SM-JWS-ES256-1` evidence. It checks an
+evidence bundle against a trust store you supply and reports each dimension
+separately. It makes no network calls and needs no engine, database or model
+API. Not yet published to npm (`"private": true`).
+
+Node 26.11.0 or later (the repository pin).
+
+## Command line
+```bash
+steelmatter-verify verify --trust TRUST_STORE.json --bundle EVIDENCE.json \
+  [--now RFC3339] [--format text|json] \
+  [--fail-on integrity,issuer,profile,linkage,chronology,observation,usability]
+```
+A report is printed with each dimension separate. The exit status is 0 once a
+report is produced, 1 when a dimension named in `--fail-on` is not clean, and
+2 for usage or input errors.
+
+## Library
+```ts
+import { readFileSync } from 'node:fs';
+import { loadTrustStore, parseStrict, verifyBundle } from '@irontrex/steelmatter-verifier';
+
+const trust = await loadTrustStore(new Uint8Array(readFileSync('trust-store.json')));
+const bundle = parseStrict(new Uint8Array(readFileSync('evidence.json')));
+const report = await verifyBundle(bundle, trust);
+console.log(report.linkage.status, report.chronology.status);
+```
+The package also exports the contract primitives the report is built from:
+`validate`, `canonicalBytes`, `digest`, `sign`, `verify` and `ContractError`.
+Trust anchors are never fetched: a record is trusted only through the trust
+store you pass.
+
+## Local build
+```bash
+cd packages/verifier && npm ci --ignore-scripts && npm run build && npm test
+```
+`scripts/pack-npm` at the repository root builds the tarball and checks it
+installs into an empty project (see [docs/npm-packages.md](../../docs/npm-packages.md)).
+
+Licensed under Apache-2.0; see `LICENSE` and `NOTICE`.

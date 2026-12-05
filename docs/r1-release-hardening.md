@@ -1,6 +1,6 @@
 # R1 release hardening
 
-Baseline: private `uday-r1` at `af7d1a3b07eaeb2704a0678fc7bdda85f87caf8c`.
+Baseline: private R1 implementation at `af7d1a3b07eaeb2704a0678fc7bdda85f87caf8c`.
 This change is a review candidate, not a release or customer-write approval.
 
 ## Recovery and repair changes
@@ -27,7 +27,7 @@ This change is a review candidate, not a release or customer-write approval.
 
 The active aggregate CI stage is `r1-engine`. Real Odoo recovery tests and a build of the exact export allowlist are additional steps in the required `steelmatter-ci` job. Skipped or missing real-Odoo results fail that step.
 
-Developer checks and independent SDET verification remain separate. Sindhu should receive the final fixed commit, test results, contract changes and setup instructions after development checks complete.
+Developer checks and independent SDET verification remain separate. The independent QA reviewer should receive the final fixed commit, test results, contract changes and setup instructions after development checks complete.
 
 ## Release decisions (settled 29 Oct 2026)
 

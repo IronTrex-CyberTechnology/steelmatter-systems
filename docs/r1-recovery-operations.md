@@ -2,7 +2,7 @@
 
 This page is the supported procedure for a restored engine database, for the
 changes an issuer makes around it, and for the cases that need an operator. It
-applies the decisions of 30 Oct 2026 (Aakhil), in particular rule 6 (no create or
+applies the decisions of 30 Oct 2026, in particular rule 6 (no create or
 amend during recovery) and rule 7 (automatic superseding only when the change is
 proven never dispatched or executed). Behaviour is tested by the tests named
 below; see also [r1-decisions.md](r1-decisions.md) and
@@ -122,7 +122,7 @@ What the engine does: nothing. Revisions are append-only and keyed by number, so
 the anchored revision cannot be placed beside the clashing one, and nothing is
 renumbered, overwritten or restored. The anchored operation's amount is not in
 the engine's buckets while this stands, and the gate stays closed. There is **no
-supported in-product resolution yet**; it needs a decision from Aakhil (open item
+supported in-product resolution yet**; it needs a decision from the product owner (open item
 in the R1 handoff): either a schema change that lets recovery retire a
 never-spent revision, or an approved administrator procedure. Until then, keep
 writes off, record a finding with the evidence, and escalate.
@@ -156,7 +156,7 @@ confirmed by lookup before any amount moves out of held.
 ## 7. Open items
 
 - Odoo-side check: the module deduplicates by `op_ref` only. A per-source-record
-  check in the module (Kaif, if Aakhil wants it) would add a second barrier; the
+  check in the module (if approved by the product owner) would add a second barrier; the
   engine's check does not depend on it.
 - `REVISION_NUMBER_TAKEN` resolution (section 4, C).
 - The anchor query by source key scans the intent records; add an index on the

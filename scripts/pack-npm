@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Build and pack the three npm packages (SDK, verifier, MCP adapter) into
+# dist/npm and smoke-test the tarballs in an empty project. Nothing is
+# published: this script runs no publish command, and the packages keep
+# "private": true, which makes npm refuse to publish them.
+#   scripts/pack-npm            # writes dist/npm/*.tgz and dist/npm/SHA256SUMS
+# See docs/npm-packages.md.
+source "$(dirname "$0")/lib.sh"
+ensure_verifier_deps
+ensure_mcp_ready # installs and builds the SDK, installs the adapter's dependencies
+[[ "$(node -v)" == "v$NODE_VERSION" ]] || warn "node $(node -v) found; versions.env pins v$NODE_VERSION"
+(cd "$ROOT/packages/verifier" && npm run --silent build)
+(cd "$ROOT/adapters/mcp" && npm run --silent build)
+rm -rf "$ROOT/dist/npm"
+node "$ROOT/tools/packnpm/pack.mjs" --out "$ROOT/dist/npm"

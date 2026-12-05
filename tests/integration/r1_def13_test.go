@@ -51,7 +51,7 @@ func TestR1DEF13ChangedOrderIsFlagged(t *testing.T) {
 				t.Fatalf("dispatch %v", body)
 			}
 			requireBuckets(t, "no refund", e.buckets(p.mandate), r1Committed)
-			if _, err := e.eng.RecordHeldFinding(context.Background(), uday, p.operation, "PO changed in Odoo by an administrator", "odoo-audit-log"); err != nil {
+			if _, err := e.eng.RecordHeldFinding(context.Background(), repairPreparer, p.operation, "PO changed in Odoo by an administrator", "odoo-audit-log"); err != nil {
 				t.Fatalf("finding: %v", err)
 			}
 			if r := a.check(); len(r.Flagged) != 0 {

@@ -2,7 +2,8 @@
 
 Typed TypeScript client for the Steelmatter R0 procurement reference API
 ([`api/openapi.yaml`](../../api/openapi.yaml)). It has no runtime
-dependencies and uses the platform `fetch`. Private package; not published.
+dependencies and uses the platform `fetch`. Not yet published to npm
+(`"private": true`).
 
 Simulation with synthetic data only. The SDK adds no behaviour of its own:
 every decision (identity, allowance, permits, admission) is the server's.

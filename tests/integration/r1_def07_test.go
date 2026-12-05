@@ -22,26 +22,26 @@ func TestR1DEF07RepairCommitSplitRecovers(t *testing.T) {
 			ctx := context.Background()
 			mustDispatch(t, e, p)
 			e.heldVia(p.operation, a.s)
-			if _, err := e.eng.RecordHeldFinding(ctx, uday, p.operation, "held", "ev"); err != nil {
+			if _, err := e.eng.RecordHeldFinding(ctx, repairPreparer, p.operation, "held", "ev"); err != nil {
 				t.Fatal(err)
 			}
-			id, err := e.eng.PrepareRepair(ctx, uday, p.operation, engine.RepairCommit, "ev", "s")
+			id, err := e.eng.PrepareRepair(ctx, repairPreparer, p.operation, engine.RepairCommit, "ev", "s")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := e.eng.ReviewRepair(ctx, kaif, p.operation, id, true, "ok"); err != nil {
+			if err := e.eng.ReviewRepair(ctx, repairReviewer, p.operation, id, true, "ok"); err != nil {
 				t.Fatal(err)
 			}
 			var snap string
 			if variant == "commit-fails" {
 				failpoint.Set(failpoint.RepairBeforeCommit, func(context.Context) error { return failpoint.ErrInjected })
-				if _, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err == nil {
+				if _, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err == nil {
 					t.Fatal("expected the engine commit to fail")
 				}
 				failpoint.Clear()
 			} else {
 				snap = e.snapshotEngine()
-				if _, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err != nil {
+				if _, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err != nil {
 					t.Fatal(err)
 				}
 				e.restoreEngine(snap)
@@ -64,7 +64,7 @@ func TestR1DEF07RepairCommitSplitRecovers(t *testing.T) {
 			if e.dispatchStatus(p.operation) != engine.DispatchCommitted {
 				t.Fatalf("status after reconcile %s", e.dispatchStatus(p.operation))
 			}
-			if d, err := e.eng.ConfirmRepair(ctx, aakhil, p.operation, id, a.s); err != nil || d.Execution != engine.DispatchCommitted {
+			if d, err := e.eng.ConfirmRepair(ctx, repairConfirmer, p.operation, id, a.s); err != nil || d.Execution != engine.DispatchCommitted {
 				t.Fatalf("retry of the confirmation: %+v %v", d, err)
 			}
 			requireBuckets(t, "committed once", e.buckets(p.mandate), r1Committed)

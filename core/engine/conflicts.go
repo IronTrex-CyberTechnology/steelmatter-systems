@@ -14,7 +14,7 @@ import (
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/auth"
 )
 
-// Operator resolution of a source-record conflict (Aakhil, 30 Oct 2026: an
+// Operator resolution of a source-record conflict (30 Oct 2026: an
 // instruction that was dispatched, spent or uncertain stops for operator
 // review and its held or committed amount is preserved).
 //

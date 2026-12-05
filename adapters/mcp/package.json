@@ -4,10 +4,31 @@
   "private": true,
   "description": "Thin MCP (Model Context Protocol) adapter exposing the Steelmatter R0 actor operations to an agent over stdio, through @irontrex/steelmatter-sdk.",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/IronTrex-CyberTechnology/steelmatter-systems/tree/main/adapters/mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IronTrex-CyberTechnology/steelmatter-systems.git",
+    "directory": "adapters/mcp"
+  },
+  "bugs": {
+    "url": "https://github.com/IronTrex-CyberTechnology/steelmatter-systems/issues"
+  },
+  "keywords": [
+    "steelmatter",
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "action-safety"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "engines": {
     "node": ">=26.11.0"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "bin": {
     "steelmatter-mcp": "./dist/main.js"
   },
@@ -19,7 +40,9 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

@@ -51,6 +51,5 @@ Confirmed from the code, the schemas and document 02:
 - Rules for other record kinds or future operation families (issue #1) need their own review.
 
 ## Review
-- Author: Kaif
-- Uday: approved, 2026-10-21 (non-author approval 1 of 2; implementation and CI verified on 434e47c)
-- Aakhil: approved, 2026-10-21 (non-author approval 2 of 2)
+- First independent reviewer approved, 2026-10-21 (non-author approval 1 of 2; implementation and CI verified on 434e47c)
+- Second independent reviewer approved, 2026-10-21 (non-author approval 2 of 2)

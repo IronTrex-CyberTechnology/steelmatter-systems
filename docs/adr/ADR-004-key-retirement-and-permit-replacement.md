@@ -45,6 +45,5 @@ A trust-store key may carry `not_after`, retiring it from that instant (I02 §5,
 Each test was checked to fail with its fix removed.
 
 ## Review
-- Author: Kaif
 - Reviewer 1: _pending_
 - Reviewer 2: _pending_
