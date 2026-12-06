@@ -37,7 +37,7 @@ for (const c of fx.cases) {
   test(`temporal ${c.name}`, async () => {
     const r = await verifyBundle(c.bundle, trust);
     assert.equal(r.report_version, REPORT_VERSION);
-    assert.equal(REPORT_VERSION, '2');
+    assert.equal(REPORT_VERSION, '3');
     for (const [kind, rec] of Object.entries(r.records)) {
       if (rec.integrity !== 'MISSING') assert.deepEqual([rec.integrity, rec.issuer, rec.payload], ['VALID', 'TRUSTED', 'VALID'], `${kind} is authentic`);
     }

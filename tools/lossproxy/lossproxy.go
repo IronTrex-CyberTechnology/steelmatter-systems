@@ -199,6 +199,20 @@ func callOf(body []byte) (method, opRef string) {
 	return method, opRef
 }
 
+// callOfPath reads a plain JSON call: the last path segment is the method
+// when it starts with "sm_", and op_ref is a top-level body field.
+func callOfPath(path string, body []byte) (method, opRef string) {
+	i := strings.LastIndex(path, "/")
+	if i < 0 || !strings.HasPrefix(path[i+1:], "sm_") {
+		return "", ""
+	}
+	var top struct {
+		OpRef string `json:"op_ref"`
+	}
+	_ = json.Unmarshal(body, &top)
+	return path[i+1:], top.OpRef
+}
+
 func outcomeOf(body []byte) (outcome, errName string) {
 	var r struct {
 		Result json.RawMessage `json:"result"`
@@ -217,7 +231,11 @@ func outcomeOf(body []byte) (outcome, errName string) {
 	var res struct {
 		Outcome string `json:"outcome"`
 	}
-	_ = json.Unmarshal(r.Result, &res)
+	if len(r.Result) > 0 {
+		_ = json.Unmarshal(r.Result, &res)
+	} else {
+		_ = json.Unmarshal(body, &res) // a plain JSON destination answers with the result itself
+	}
 	return res.Outcome, ""
 }
 
@@ -229,6 +247,14 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	method, opRef := callOf(body)
+	if method == "unparsed" || opRef == "" {
+		// Plain JSON destinations (smrestartd, destinations/restart) name
+		// the method in the path (/v1/sm_create) and op_ref at the top
+		// level of the body.
+		if m, o := callOfPath(r.URL.Path, body); m != "" {
+			method, opRef = m, o
+		}
+	}
 	ev := Event{Method: method, OpRef: opRef, Action: "forwarded"}
 	f := p.take(method, opRef)
 	if f != nil {
@@ -246,7 +272,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "proxy request", http.StatusInternalServerError)
 		return
 	}
-	up.Header.Set("Content-Type", r.Header.Get("Content-Type"))
+	// Request headers travel unchanged (credentials of plain JSON
+	// destinations are headers; Odoo's are in the body).
+	for k, vs := range r.Header {
+		if strings.EqualFold(k, "Content-Length") || strings.EqualFold(k, "Connection") {
+			continue
+		}
+		for _, v := range vs {
+			up.Header.Add(k, v)
+		}
+	}
 	if f != nil && f.Mode != DelayReply {
 		// Odoo must finish even though the client gets no reply.
 		up = up.WithContext(context.WithoutCancel(r.Context()))

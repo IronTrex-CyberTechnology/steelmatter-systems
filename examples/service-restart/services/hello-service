@@ -1,0 +1,25 @@
+#!/usr/bin/env node
+// A disposable service for the service-restart quickstart. It keeps its own
+// record of every time it starts: one line per process start in
+// $SMRESTART_EVIDENCE_DIR/<service>.<region>.starts. The quickstart counts
+// restarts from that file, not from anything Steelmatter stores.
+const { appendFileSync, readFileSync } = require('node:fs');
+const { createServer } = require('node:http');
+const { join } = require('node:path');
+
+const service = process.env.SMRESTART_SERVICE ?? 'hello-service';
+const region = process.env.SMRESTART_REGION ?? 'local';
+const log = process.env.SMRESTART_EVIDENCE_DIR ? join(process.env.SMRESTART_EVIDENCE_DIR, `${service}.${region}.starts`) : null;
+if (log) appendFileSync(log, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }) + '\n');
+const starts = () => (log ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : null);
+
+const server = createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/healthz') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, service, region, pid: process.pid, starts: starts() }));
+    return;
+  }
+  res.writeHead(404).end();
+});
+server.listen(0, '127.0.0.1', () => console.log(`port=${server.address().port}`));
+process.on('SIGTERM', () => server.close(() => process.exit(0)));

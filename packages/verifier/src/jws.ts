@@ -2,18 +2,19 @@
 // check order. Verification establishes integrity and signer attribution only.
 import { CompactSign, compactVerify, type CryptoKey } from 'jose';
 import { ContractError } from './errors.ts';
-import { parseStrict } from './strict-json.ts';
+import { parseStrict, type JsonValue } from './strict-json.ts';
 import { validate, type Kind } from './payloads.ts';
 import { canonicalBytes, digest } from './canonical.ts';
 import { MAX_PAYLOAD_BYTES } from './strict-json.ts';
 import type { TrustStore, TrustedKey } from './trust.ts';
 
-export type SignedKind = 'mandate' | 'permit' | 'execution' | 'observation';
+export type SignedKind = 'mandate' | 'permit' | 'execution' | 'observation' | 'control';
 export const JWS_TYPES: Record<SignedKind, string> = {
   mandate: 'SM-MANDATE+JWS',
   permit: 'SM-PERMIT+JWS',
   execution: 'SM-EXECUTION+JWS',
   observation: 'SM-OBSERVATION+JWS',
+  control: 'SM-CONTROL+JWS',
 };
 export const MAX_JWS_BYTES = Math.floor((MAX_PAYLOAD_BYTES * 4) / 3) + 4096;
 
@@ -62,6 +63,16 @@ export interface Verified {
 export async function verify(compact: string, kind: SignedKind, trust: TrustStore): Promise<Verified> {
   const typ = JWS_TYPES[kind];
   if (!typ) throw new ContractError('JWS_TYPE_MISMATCH', '', `kind ${kind} is not signed`);
+  const v = await verifyTyped(compact, typ, trust, (payload) => validate(kind, payload));
+  return { kind, kid: v.kid, payload: v.payload, digest: digest(kind, v.payload), value: v.value, key: v.key };
+}
+
+/**
+ * The pinned JWS checks for any signed type: the same checks in the same order as verify, with the payload validated by the caller's
+ * function. A build that adds a signed payload outside this file (the flight record) verifies it through here.
+ */
+export async function verifyTyped(compact: string, typ: string, trust: TrustStore,
+  validatePayload: (payload: Uint8Array) => { [k: string]: JsonValue }): Promise<{ kid: string; payload: Uint8Array; value: Record<string, unknown>; key: TrustedKey }> {
   if (compact.length > MAX_JWS_BYTES) throw new ContractError('JWS_MALFORMED', '', 'JWS too large');
   const parts = compact.split('.');
   if (parts.length !== 3) throw new ContractError('JWS_MALFORMED', '', 'compact JWS must have three segments');
@@ -89,7 +100,7 @@ export async function verify(compact: string, kind: SignedKind, trust: TrustStor
   const kid = typeof header.kid === 'string' ? header.kid : '';
   const tk = trust.lookup(kid);
   if (!tk || !tk.purposes.includes(typ)) throw new ContractError('JWS_KEY_UNTRUSTED', '', `kid is not trusted for ${typ}`);
-  if (Buffer.from(headerBytes).toString('utf8') !== protectedHeader(kind, kid)) {
+  if (!kid || !B64URL.test(kid) || Buffer.from(headerBytes).toString('utf8') !== `{"alg":"ES256","kid":"${kid}","typ":"${typ}"}`) {
     throw new ContractError('JWS_MALFORMED', '', 'protected header is not in pinned form');
   }
   if (sig.length !== 64) throw new ContractError('JWS_SIGNATURE_INVALID', '', 'ES256 signature must be 64 bytes');
@@ -99,10 +110,10 @@ export async function verify(compact: string, kind: SignedKind, trust: TrustStor
   } catch {
     throw new ContractError('JWS_SIGNATURE_INVALID', '', 'signature does not verify');
   }
-  const value = validate(kind, payload);
+  const value = validatePayload(payload);
   const canonical = canonicalBytes(value);
   if (Buffer.compare(Buffer.from(canonical), Buffer.from(payload)) !== 0) {
     throw new ContractError('JWS_PAYLOAD_NOT_CANONICAL', '', 'payload is not RFC 8785 canonical');
   }
-  return { kind, kid, payload, digest: digest(kind, payload), value, key: tk };
+  return { kid, payload, value, key: tk };
 }

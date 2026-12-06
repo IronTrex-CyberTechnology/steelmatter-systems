@@ -75,10 +75,11 @@ test('browser bundle reports every chronology case (ADR-003) exactly like the No
   const temporal = read('evidence-temporal-v1.json');
   const tb = await browser.loadTrustStore(temporal.trust_store);
   const tn = await node.loadTrustStore(temporal.trust_store);
+  const at = Math.floor(Date.parse(evidence.usable_at) / 1000);
   assert.ok(temporal.cases.length >= 13);
   for (const c of temporal.cases) {
-    const b = await browser.verifyBundle(c.bundle, tb);
-    assert.deepEqual(b, await node.verifyBundle(c.bundle, tn), c.name);
+    const b = await browser.verifyBundle(c.bundle, tb, at);
+    assert.deepEqual(b, await node.verifyBundle(c.bundle, tn, at), c.name);
     assert.equal(b.chronology.status, c.expect.chronology, c.name);
     assert.deepEqual(b.chronology.checks.filter((x) => x.status === 'MISMATCH').map((x) => x.name), c.expect.broken_checks, c.name);
   }

@@ -48,20 +48,20 @@ func (e *Engine) buildR1Evidence(ctx context.Context, tenant, op string) error {
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(canonical, &d.action); err != nil {
+		if err := d.load(canonical); err != nil {
 			return err
 		}
 		var order connector.Order
 		if err := json.Unmarshal(facts, &order); err != nil {
 			return err
 		}
-		if !d.matches(&order) || order.ID == "" {
+		if !d.outcomeMatches(&order) || order.ID == "" {
 			return fmt.Errorf("cannot attest mismatched destination facts for %s", op)
 		}
 		obligation := newID("obl")
 		payload := contract.Execution{SchemaVersion: contract.ExternalEvidenceVersion, CryptoProfile: contract.CryptoProfile,
-			ExecutionID: newID("exec"), OperationID: op, TenantID: tenant, InstructionID: d.action.InstructionID, ObligationID: obligation,
-			ActionDigest: actionDigest, PermitDigest: d.permitDigest, TargetOrderID: order.ID, Currency: d.action.Currency, AmountMinor: d.amount,
+			ExecutionID: newID("exec"), OperationID: op, TenantID: tenant, InstructionID: d.m.InstructionID, ObligationID: obligation,
+			ActionDigest: actionDigest, PermitDigest: d.permitDigest, TargetOrderID: order.ID, Currency: d.m.Currency, AmountMinor: d.amount,
 			Status: DispatchCommitted, AdmittedAt: ts(admitted), CommittedAt: ts(settled), CompanyRef: d.companyRef}
 		raw, _ := json.Marshal(payload)
 		canon, digest, err := contract.CanonicalDigest(contract.KindExecution, raw)
@@ -69,12 +69,12 @@ func (e *Engine) buildR1Evidence(ctx context.Context, tenant, op string) error {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO steelmatter.obligations(tenant_id,obligation_id,instruction_id,operation_id,action_digest,amount_minor,created_at)
-   VALUES($1,$2,$3,$4,$5,$6,$7)`, tenant, obligation, d.action.InstructionID, op, actionDigest, d.amount, settled); err != nil {
+   VALUES($1,$2,$3,$4,$5,$6,$7)`, tenant, obligation, d.m.InstructionID, op, actionDigest, d.amount, settled); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO steelmatter.r1_executions(tenant_id,operation_id,instruction_id,action_revision,permit_id,action_digest,status,
    target_order_id,obligation_id,execution_canonical,execution_digest,committed_at)
-   VALUES($1,$2,$3,$4,$5,$6,'COMMITTED',$7,$8,$9,$10,$11)`, tenant, op, d.action.InstructionID, d.action.ActionRevision, permitID, actionDigest, order.ID, obligation, canon, digest, settled)
+   VALUES($1,$2,$3,$4,$5,$6,'COMMITTED',$7,$8,$9,$10,$11)`, tenant, op, d.m.InstructionID, d.m.ActionRevision, permitID, actionDigest, order.ID, obligation, canon, digest, settled)
 		return err
 	})
 }

@@ -68,12 +68,22 @@ fail=0; audit="$out/AUDIT.txt"
   for pj in packages/sdk packages/verifier adapters/mcp demo; do
     if grep -q '"license": "Apache-2.0"' "$work/$name/$pj/package.json"; then echo "ok   $pj/package.json licence Apache-2.0"; else echo "FAIL $pj/package.json licence"; fail=1; fi
   done
-  hits="$(grep -rlIE 'BEGIN [A-Z ]*PRIVATE KEY|smt_[0-9a-f]{64}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|"d" *: *"[A-Za-z0-9_-]{40,}"' "$work/$name" || true)"
-  if [[ -n "$hits" ]]; then echo "FAIL possible secret material in files (values redacted):"; echo "$hits" | sed "s#$work/##"; fail=1; else echo "ok   no matches for scanned secret patterns (private keys, bearer tokens, cloud/VCS tokens, JWK private members)"; fi
+  if python3 "$ROOT/scripts/release_scan.py" --tree "$work/$name"; then
+    echo "ok   source credential scan completed"
+  else
+    echo "FAIL source credential scan"; fail=1
+  fi
   sens="$(cd "$work/$name" && find . -type f \( -name '.env' -o -name '*.env.local' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' -o -name 'id_rsa*' \) | sort)"
   if [[ -n "$sens" ]]; then echo "FAIL sensitive file names:"; echo "$sens"; fail=1; else echo "ok   no .env, .pem, .key, .p12 or SSH key files"; fi
-  refs="$(grep -rnI 'internal/' "$work/$name" --include='*.md' --include='*.ts' --include='*.go' | grep -v 'excluded from public export' || true)"
-  if [[ -n "$refs" ]]; then echo "FAIL references to excluded internal/:"; echo "$refs" | sed "s#$work/##"; fail=1; else echo "ok   no links into excluded internal/"; fi
+  if grep -rlI 'internal/' "$work/$name" --include='*.md' --include='*.ts' --include='*.go' > "$work/ref-files"; then
+    while IFS= read -r file; do
+      if ! awk '/internal\\// && !/excluded from public export/ {bad=1} END {exit bad}' "$file"; then
+        echo "FAIL excluded reference or unreadable source"; fail=1
+      fi
+    done < "$work/ref-files"
+  elif [[ $? -ne 1 ]]; then
+    echo "FAIL reference scan could not read inputs"; fail=1
+  fi
   big="$(find "$work/$name" -type f -size +5M | sed "s#$work/##")"
   if [[ -n "$big" ]]; then echo "WARN files over 5 MiB:"; echo "$big"; else echo "ok   no files over 5 MiB"; fi
 } > "$audit"

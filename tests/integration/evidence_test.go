@@ -176,30 +176,43 @@ func TestT23EvidenceAndReconcileScope(t *testing.T) {
 // service trust store as the explicit anchor.
 func (e *env) verifyWithCLI(bundle map[string]any) map[string]any {
 	e.t.Helper()
+	out, code := runVerifierCLI(e.t, e.keysDir, bundle)
+	if code != 0 {
+		e.t.Fatalf("verifier CLI failed (%d):\n%s", code, out)
+	}
+	var report map[string]any
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		e.t.Fatalf("verifier output: %v\n%s", err, out)
+	}
+	return report
+}
+
+// runVerifierCLI runs the standalone verifier on a bundle with the given
+// trust store directory as the explicit anchor and returns its combined
+// output and exit code.
+func runVerifierCLI(t *testing.T, keysDir string, bundle map[string]any, extra ...string) (string, int) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
-		e.t.Fatal("node is required")
+		t.Fatal("node is required")
 	}
-	dir := e.t.TempDir()
+	dir := t.TempDir()
 	b, _ := json.Marshal(bundle)
 	path := filepath.Join(dir, "bundle.json")
 	if err := os.WriteFile(path, b, 0o600); err != nil {
-		e.t.Fatal(err)
+		t.Fatal(err)
 	}
-	cmd := exec.Command(node, "../../packages/verifier/src/cli.ts", "verify", "--trust", filepath.Join(e.keysDir, "trust-store.json"), "--bundle", path, "--format", "json")
+	args := append([]string{"../../packages/verifier/src/cli.ts", "verify", "--trust", filepath.Join(keysDir, "trust-store.json"), "--bundle", path, "--format", "json"}, extra...)
+	cmd := exec.Command(node, args...)
 	out, err := cmd.Output()
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			e.t.Fatalf("verifier CLI failed: %v\n%s", err, ee.Stderr)
+			return string(out) + string(ee.Stderr), ee.ExitCode()
 		}
-		e.t.Fatal(err)
+		t.Fatal(err)
 	}
-	var report map[string]any
-	if err := json.Unmarshal(out, &report); err != nil {
-		e.t.Fatalf("verifier output: %v\n%s", err, out)
-	}
-	return report
+	return string(out), 0
 }
 
 func record(report map[string]any, kind string) map[string]any {

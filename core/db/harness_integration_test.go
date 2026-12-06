@@ -302,3 +302,57 @@ func TestObserverExactReadSetAfterUpgrade(t *testing.T) {
 	}
 	requireExactObserverReadSet(t, ctx, d, d.ObserverURL, true)
 }
+
+// Status compares the applied migrations with the embedded ones without
+// changing anything: an upgrade checks for pending migrations before the
+// new binary serves, a rollback checks for migrations the older binary does
+// not know.
+func TestSchemaStatusReportsPendingUnknownAndModified(t *testing.T) {
+	h := dbtest.New(t)
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, h.DB.AdminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	migs, err := db.Migrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := db.Status(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Applied) != len(migs) || len(st.Pending)+len(st.Unknown)+len(st.Modified) != 0 {
+		t.Fatalf("a freshly migrated database: %+v", st)
+	}
+	last := migs[len(migs)-1]
+	// A database migrated by a newer release than this binary.
+	if _, err := conn.Exec(ctx, `INSERT INTO steelmatter_meta.migrations (version, name, checksum) VALUES (9999, '9999_from_a_newer_release.sql', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	// A database that has not applied this binary's last migration, and one
+	// whose recorded checksum differs from the embedded file.
+	if _, err := conn.Exec(ctx, `DELETE FROM steelmatter_meta.migrations WHERE version = $1`, last.Version); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, `UPDATE steelmatter_meta.migrations SET checksum = 'changed' WHERE version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	st, err = db.Status(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Unknown) != 1 || st.Unknown[0] != "9999_from_a_newer_release.sql" || len(st.Pending) != 1 || st.Pending[0] != last.Name ||
+		len(st.Modified) != 1 || st.Modified[0] != migs[0].Name {
+		t.Fatalf("status: pending %v unknown %v modified %v", st.Pending, st.Unknown, st.Modified)
+	}
+	// The migrator refuses such a ledger and changes nothing.
+	if applied, err := db.Migrate(ctx, conn); !errors.Is(err, db.ErrUnknownLedger) || len(applied) != 0 {
+		t.Fatalf("migrate on an unknown ledger: applied %v, error %v", applied, err)
+	}
+	// The runtime roles still cannot read the migration table.
+	if _, err := h.Executor.Exec(ctx, `SELECT * FROM steelmatter_meta.migrations`); err == nil {
+		t.Fatal("the executor can read steelmatter_meta.migrations")
+	}
+}

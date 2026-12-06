@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   SteelmatterClient, SteelmatterApiError, isPermitIssued, isDenied, amountMinor, type ProposedAction, type ApiResponse,
-  type EvaluateApiResponse, type PermitIssued,
+  type EvaluateApiResponse, type PermitIssued, isPurchaseAction,
 } from '../../src/index.ts';
 
 // The standalone verifier (packages/verifier) checks the evidence the SDK
@@ -93,6 +93,7 @@ if (scenario === 'flow') {
     const created = await issuer.createInstruction(body);
     assert.equal(created.status, 201);
     assert.equal(created.data.actor_id, 'agent-a', 'the actor comes from the trusted assignment, not the issuer');
+    assert.ok(isPurchaseAction(created.data.action));
     assert.equal(created.data.action.amount_minor, amountMinor(body.proposed_action.lines));
     instructionId = created.data.instruction_id;
     const repeat = await issuer.createInstruction({ ...body, client_request_id: 'corr-2' });
@@ -143,6 +144,7 @@ if (scenario === 'flow') {
     const issued = permit(await agent.evaluateAction({ instruction_id: instructionId, action_revision: 1 }));
     const switched = await apiError(agent.admitOperation({ action: { ...issued.action, supplier_id: 'supplier-b' }, permit_jws: issued.permit_jws }));
     assert.equal(switched.code, 'ACTION_CHANGED');
+    assert.ok(isPurchaseAction(issued.action));
     const inconsistent = await apiError(agent.admitOperation({ action: { ...issued.action, amount_minor: issued.action.amount_minor + 1 }, permit_jws: issued.permit_jws }));
     assert.equal(inconsistent.code, 'AMOUNT_MISMATCH', 'the total must equal the lines');
     const committed = await agent.admitOperation({ action: issued.action, permit_jws: issued.permit_jws });

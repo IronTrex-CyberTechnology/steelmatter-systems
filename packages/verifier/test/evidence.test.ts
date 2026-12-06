@@ -110,8 +110,13 @@ test('explicit trust anchors: a different key leaves every record untrusted and 
     purposes: ['SM-MANDATE+JWS', 'SM-PERMIT+JWS', 'SM-EXECUTION+JWS', 'SM-OBSERVATION+JWS'], created_at: '2026-10-12T00:00:00Z',
     jwk: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y } }] } as any);
   const r = await verifyBundle(byName('complete').bundle, other, usableAt);
-  for (const rec of Object.values(r.records)) assert.deepEqual([rec.integrity, rec.issuer], ['UNVERIFIED', 'UNTRUSTED']);
+  // The pre-Module-1 fixture carries no control record; it stays MISSING.
+  for (const [kind, rec] of Object.entries(r.records)) {
+    if (kind === 'control') assert.equal(rec.integrity, 'MISSING');
+    else assert.deepEqual([rec.integrity, rec.issuer], ['UNVERIFIED', 'UNTRUSTED'], kind);
+  }
   assert.equal(r.observation.status, 'UNVERIFIED');
+  assert.equal(r.controls.status, 'ABSENT');
 });
 
 function cli(bundle: unknown, extra: string[] = []) {
@@ -180,6 +185,7 @@ test('historical key: records signed before retirement stay authentic evidence',
   const t = await retiredTrust('2026-10-09T12:00:00Z'); // after every record time, before "now"
   const r = await verifyBundle(byName('complete').bundle, t);
   for (const [kind, rec] of Object.entries(r.records)) {
+    if (kind === 'control') continue; // not in the pre-Module-1 fixture
     assert.deepEqual([rec.integrity, rec.issuer, rec.key_status, rec.signed_within_key_validity], ['VALID', 'TRUSTED', 'RETIRED', true], kind);
   }
   assert.equal(r.linkage.status, 'COMPLETE');

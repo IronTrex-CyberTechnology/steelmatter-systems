@@ -50,7 +50,7 @@ func (h *handlers) recordApproval(ctx context.Context, p auth.Principal, r *http
 	if err != nil {
 		return nil, err
 	}
-	if err := closed(o, "", []string{"action_revision", "action_digest", "approved"}, []string{"note"}); err != nil {
+	if err := closed(o, "", []string{"action_revision", "action_digest", "approved"}, []string{"note", "review_token"}); err != nil {
 		return nil, err
 	}
 	var req engine.ApprovalRequest
@@ -67,6 +67,11 @@ func (h *handlers) recordApproval(ctx context.Context, p auth.Principal, r *http
 	}
 	if _, present := o["note"]; present {
 		if req.Note, err = text(o, "note", 2000); err != nil {
+			return nil, err
+		}
+	}
+	if _, present := o["review_token"]; present {
+		if req.ReviewToken, err = text(o, "review_token", 256); err != nil {
 			return nil, err
 		}
 	}
@@ -338,7 +343,7 @@ func (h *handlers) reviewRepair(ctx context.Context, p auth.Principal, r *http.R
 	if err != nil {
 		return nil, err
 	}
-	if err := closed(o, "", []string{"approved"}, []string{"note"}); err != nil {
+	if err := closed(o, "", []string{"approved"}, []string{"note", "proof_digest"}); err != nil {
 		return nil, err
 	}
 	approved, ok := o["approved"].(bool)
@@ -351,6 +356,14 @@ func (h *handlers) reviewRepair(ctx context.Context, p auth.Principal, r *http.R
 			return nil, err
 		}
 	}
+	// Optional: the proof digest the reviewer was shown (dispatch detail,
+	// reconciliation.repairs[].proof_digest). A stale one is refused.
+	var proof string
+	if _, present := o["proof_digest"]; present {
+		if proof, ok = o["proof_digest"].(string); !ok || !sha256Hex.MatchString(proof) {
+			return nil, bad("SCHEMA_VIOLATION", "proof_digest must be 64 lowercase hex characters")
+		}
+	}
 	ref, err := opRef(r)
 	if err != nil {
 		return nil, err
@@ -359,7 +372,7 @@ func (h *handlers) reviewRepair(ctx context.Context, p auth.Principal, r *http.R
 	if err != nil {
 		return nil, err
 	}
-	if err := h.e.ReviewRepair(ctx, p, ref, id, approved, note); err != nil {
+	if err := h.e.ReviewRepairBound(ctx, p, ref, id, approved, note, proof); err != nil {
 		return nil, err
 	}
 	return &response{http.StatusOK, repairResponse{OpRef: ref, RepairID: id, Approved: &approved}}, nil

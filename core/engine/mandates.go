@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/actionkind"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/auth"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/contract"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/failpoint"
@@ -15,6 +17,7 @@ import (
 
 // MandateRequest is the owner's request (server-owned fields excluded).
 type MandateRequest struct {
+	Kind        string
 	ActorIDs    []string
 	Audience    string
 	SupplierIDs []string
@@ -72,10 +75,24 @@ func (e *Engine) CreateMandate(ctx context.Context, p auth.Principal, r MandateR
 	if !expires.After(now) {
 		return nil, fault("INVALID_TIME_RANGE", "expires_at must be in the future")
 	}
+	kinds, observed := e.EnabledKinds()
+	if e.Cfg.ObserveOnly {
+		kinds = observed
+	}
+	kind := r.Kind
+	if kind == "" {
+		kind = actionkind.PurchaseOrderIssue
+		if len(kinds) == 1 {
+			kind = kinds[0]
+		}
+	}
+	if _, registered := actionkind.Default.Lookup(kind); !registered || !slices.Contains(kinds, kind) {
+		return nil, fault("ADAPTER_UNSUPPORTED", "action kind %s is not configured on this route", kind)
+	}
 	m := contract.Mandate{
 		SchemaVersion: contract.SchemaVersion, CryptoProfile: contract.CryptoProfile,
 		MandateID: newID("mdt"), TenantID: p.Tenant, IssuerID: p.ID, Revision: 1, ControlEpoch: 1,
-		ActorIDs: r.ActorIDs, Audience: r.Audience, Operation: "purchase_order.issue",
+		ActorIDs: r.ActorIDs, Audience: r.Audience, Operation: kind,
 		SupplierIDs: r.SupplierIDs, DeliveryIDs: r.DeliveryIDs, Currency: contract.Currency,
 		LimitMinor: r.LimitMinor, IssuedAt: ts(now), ExpiresAt: ts(expires),
 	}
@@ -162,6 +179,9 @@ func (e *Engine) RevokeMandate(ctx context.Context, p auth.Principal, mandateID 
 			if len(ids) > 0 {
 				if _, err := tx.Exec(ctx, `UPDATE steelmatter.issuances SET status = 'RELEASED', release_reason = 'REVOKED', released_at = clock_timestamp()
 					WHERE tenant_id = $1 AND permit_id = ANY($2)`, p.Tenant, ids); err != nil {
+					return err
+				}
+				if err := releasePoolHoldsForPermits(ctx, tx, p.Tenant, ids, "issuance released: REVOKED", p.ID); err != nil {
 					return err
 				}
 			}

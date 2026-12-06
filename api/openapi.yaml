@@ -34,6 +34,12 @@ tags:
     description: R1 dispatch to a real destination, settle, HELD findings and repairs.
   - name: recovery
     description: R1 restore check, reconciliation, resume gate and anchor repair (instance-wide).
+  - name: policy
+    description: Module 1 §5B versioned policy publication and Module 4 assessment ingestion.
+  - name: pools
+    description: Module 1 §5D typed resource pools (finite capacity, concurrent slots, rolling windows) and governed adjustments.
+  - name: action-kinds
+    description: Module 1 §5E the action-kind registry and this deployment's qualification of each kind.
 paths:
   /v1/mandates:
     post:
@@ -73,6 +79,101 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RevokeResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/mandates/{mandate_id}/grants:
+    post:
+      tags: [mandates]
+      operationId: createGrant
+      summary: Module 1 §5C. The mandate owner delegates a narrowed grant under the mandate (or under a parent grant).
+      description: |
+        A grant never credits or duplicates allowance: the mandate stays the
+        financial owner and every reservation still draws on it. A child's
+        actors, suppliers, deliveries, per-operation ceiling and validity
+        window must lie within the parent's effective scope (the mandate's
+        for a first-level grant); widening is 422 GRANT_SCOPE_EXCEEDS_PARENT.
+        parent_grant_id requires expected_parent_revision (409 REVISION_STALE
+        when stale). request_id makes creation idempotent per mandate: the
+        same request returns the grant (200); the same request_id with a
+        different request is 409 GRANT_REQUEST_CONFLICT. Depth is at most 8.
+      x-steelmatter-principals: [owner]
+      parameters:
+        - $ref: '#/components/parameters/MandateId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GrantCreateRequest' }
+      responses:
+        '201':
+          description: Grant created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GrantView' }
+        '200':
+          description: The grant this request already created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GrantView' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unsupported' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/grants/{grant_id}:
+    get:
+      tags: [mandates]
+      operationId: getGrant
+      summary: Module 1 §5C. The mandate owner, an operator or an observer reads a grant with its lineage and effective scope.
+      x-steelmatter-principals: [owner, operator, observer]
+      parameters:
+        - $ref: '#/components/parameters/GrantId'
+      responses:
+        '200':
+          description: The grant, its lineage root first, and the effective (intersected) scope.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GrantLineage' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/grants/{grant_id}/revoke:
+    post:
+      tags: [mandates]
+      operationId: revokeGrant
+      summary: Module 1 §5C. The mandate owner revokes a grant and every descendant; repeating it returns the same state.
+      description: |
+        Under the root guard (the mandate lock) the subtree is revoked,
+        unused reservations under it are released to the mandate and its
+        in-flight operations are listed. Already attempted work is untouched
+        and stays inspectable; the settle worker never sends it again (lookup
+        and fence only). Body empty or {}.
+      x-steelmatter-principals: [owner]
+      parameters:
+        - $ref: '#/components/parameters/GrantId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmptyRequest' }
+      responses:
+        '200':
+          description: Revocation state.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GrantRevokeResponse' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -233,6 +334,38 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/Internal' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/instructions/{instruction_id}/review:
+    get:
+      tags: [instructions]
+      operationId: reviewInstruction
+      summary: Module 1 §5A. The review view an approver, owner, issuer or actor sees before deciding.
+      description: |
+        One consistent read snapshot of the exact current action: readable
+        material fields, the approval obligation and its state (NOT_REQUIRED,
+        PENDING, APPROVED, REJECTED, STALE), the latest recorded decision with
+        its binding, this instruction's own reservation, its execution state
+        and the actions the caller may take next. Advertised actions are a
+        convenience: every mutation endpoint rechecks eligibility.
+
+        Readers: an entitled approver (operator or owner), the mandate owner,
+        the issuer entitled to the source system and the assigned actor, all
+        in the same tenant. An observer gets 403. Anyone else gets 404, as
+        for an absent instruction. The actor sees no source fields.
+      x-steelmatter-principals: [operator, owner, issuer, actor, assessor]
+      parameters:
+        - $ref: '#/components/parameters/InstructionId'
+      responses:
+        '200':
+          description: The review view.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewView' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/actions/evaluate:
     post:
       tags: [actions]
@@ -263,6 +396,237 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/PermitIssued'
                   - $ref: '#/components/schemas/Denied'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/policies:
+    post:
+      tags: [policy]
+      operationId: publishPolicy
+      summary: Module 1 §5B. An entitled policy administrator publishes the next immutable policy revision for a route.
+      description: |
+        Appends a revision and moves the active pointer in one transaction,
+        under the same guard every decision takes, so a publication never
+        interleaves with a decision. expected_revision names the revision
+        currently active (0 when none); a stale expectation is 409
+        REVISION_STALE. A repeat of the publication that produced the active
+        revision (same rules, same expectation) returns it unchanged (200).
+        Rules that cannot be understood are refused (400) and never applied;
+        nothing falls back to an older or more permissive policy. The route
+        must be the one this deployment serves (422 ADAPTER_UNSUPPORTED).
+      x-steelmatter-principals: [owner, operator]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PolicyPublishRequest' }
+      responses:
+        '201':
+          description: Revision published and active.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PolicyVersion' }
+        '200':
+          description: The active revision this publication already produced.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PolicyVersion' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unsupported' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/policies/{route_id}:
+    get:
+      tags: [policy]
+      operationId: getPolicy
+      summary: Module 1 §5B. Owner, operator, observer or assessor reads the route's active policy revision.
+      x-steelmatter-principals: [owner, operator, observer, assessor]
+      parameters:
+        - $ref: '#/components/parameters/RouteId'
+      responses:
+        '200':
+          description: The active revision.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PolicyVersion' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/assessments:
+    post:
+      tags: [policy]
+      operationId: submitAssessment
+      summary: Module 1 §5B. The risk service's assessor identity records an assessment of one exact action.
+      description: |
+        Only an ASSESSOR principal of the tenant may submit, and only for the
+        route this deployment serves. The assessment is bound to the subject
+        (instruction, revision, action digest) and its protected context
+        (context_digest from the review view); a mismatch is stored as
+        evidence but can never satisfy a policy. Same ID with the same
+        content returns the stored receipt (200); same ID with different
+        content is 409 ASSESSMENT_CONFLICT. Assessments are immutable. A
+        favourable assessment never widens authority: authority, approval
+        and capacity checks always apply.
+      x-steelmatter-principals: [assessor]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssessmentSubmission' }
+      responses:
+        '201':
+          description: Assessment recorded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssessmentReceipt' }
+        '200':
+          description: The same assessment was already recorded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssessmentReceipt' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unsupported' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/assessments/{assessment_id}:
+    get:
+      tags: [policy]
+      operationId: getAssessment
+      summary: Module 1 §5B. Owner, operator, observer or assessor reads one recorded assessment, including a shadow finding.
+      description: |
+        Returns the assessment as its producer recorded it: subject, context,
+        profile, mode, run status, times, check results and producer. A
+        SHADOW assessment is readable here (the review view names it in
+        policy.shadow_assessment_id) and is never consumed by a decision:
+        reading it changes nothing. Another tenant's assessment and an
+        unknown ID give the same 404.
+      x-steelmatter-principals: [owner, operator, observer, assessor]
+      parameters:
+        - $ref: '#/components/parameters/AssessmentId'
+      responses:
+        '200':
+          description: The recorded assessment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssessmentView' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/pools:
+    post:
+      tags: [pools]
+      operationId: createPool
+      summary: Module 1 §5D. An owner defines a typed resource pool and binds mandates or grant subtrees to it.
+      description: |
+        The mandate's buckets stay the sole monetary source; a pool is a
+        further finite dimension the bound operations share. CAPACITY pools
+        (unit INR, integer paise) are held at issuance, consumed on the
+        settled matching effect and released only on proven no effect or a
+        pre-admission release. SLOTS pools (unit "slot") hold one slot at
+        issuance and release it on a proven end of the constrained activity.
+        WINDOW pools (unit "count", window_seconds) count admissions and are
+        never refunded by a later failure. All pools an operation needs are
+        acquired in one transaction or none, locked after the mandate and
+        the grant lineage in sorted order. The same definition repeats (200);
+        the same pool_id with another definition is 409 POOL_REQUEST_CONFLICT.
+      x-steelmatter-principals: [owner]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PoolCreateRequest' }
+      responses:
+        '201':
+          description: Pool created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PoolView' }
+        '200':
+          description: The pool this definition already created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PoolView' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unsupported' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/pools/{pool_id}:
+    get:
+      tags: [pools]
+      operationId: getPool
+      summary: Module 1 §5D. The pool owner, an operator or an observer reads a pool with its live held, consumed and available figures.
+      x-steelmatter-principals: [owner, operator, observer]
+      parameters:
+        - $ref: '#/components/parameters/PoolId'
+      responses:
+        '200':
+          description: The pool and its accounting in its unit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PoolView' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/pools/{pool_id}/adjustments:
+    post:
+      tags: [pools]
+      operationId: adjustPool
+      summary: Module 1 §5D. The pool owner applies a governed capacity change with an expected revision, reason and evidence.
+      description: |
+        Idempotent by adjustment_id (201 applied, 200 for the same
+        adjustment again, 409 POOL_REQUEST_CONFLICT for the same id with
+        another content). A stale expected_revision is 409 REVISION_STALE. A
+        decrease below current exposure (held and consumed) is refused with
+        409 CAPACITY_BELOW_EXPOSURE: existing holds are never released by an
+        adjustment. Reversal of an established business commitment is a
+        separate economic event, not an adjustment.
+      x-steelmatter-principals: [owner]
+      parameters:
+        - $ref: '#/components/parameters/PoolId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PoolAdjustmentRequest' }
+      responses:
+        '201':
+          description: Adjustment applied.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PoolView' }
+        '200':
+          description: The same adjustment was already applied.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PoolView' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -397,6 +761,31 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/Internal' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/action-kinds:
+    get:
+      tags: [action-kinds]
+      operationId: listActionKinds
+      summary: Module 1 §5E. Any authenticated reader lists the registered action kinds and which this deployment may execute or observe.
+      description: |
+        Each kind carries its versioned material-field catalogue, schema and
+        digest domain, source identity rule, capability profile (execute,
+        lookup, fence, observe, readiness, no-effect proof, unattended
+        retry, dedupe horizon, stable identity), resource policy and evidence
+        profile. qualification is QUALIFIED (executable here), OBSERVE_ONLY
+        or NOT_QUALIFIED (a worked design with no qualified connector).
+        Accepting a kind in a request never adds a route.
+      x-steelmatter-principals: [actor, issuer, owner, observer, operator, assessor]
+      responses:
+        '200':
+          description: The registry with this deployment's qualification.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActionKinds' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
   /v1/adapters/{adapter_id}/assurance:
     get:
       tags: [adapters]
@@ -419,6 +808,42 @@ paths:
         '503': { $ref: '#/components/responses/Unavailable' }
 
   /v1/dispatches:
+    get:
+      tags: [dispatches]
+      operationId: listDispatches
+      summary: Module 1 §5A. Observer or operator lists the tenant's dispatched operations, newest first.
+      description: |
+        Stable order by (created_at, op_ref) descending. Default page 50,
+        maximum 100. The cursor is authenticated by the service and bound to
+        the tenant and filter set; a cursor from another scope or process is
+        refused (400). Entitlement is rechecked on every page. An empty scope
+        yields an empty list, never another tenant's records.
+      x-steelmatter-principals: [observer, operator]
+      parameters:
+        - name: execution
+          in: query
+          required: false
+          schema: { type: string, enum: [PENDING, UNRESOLVED, COMMITTED, FENCED, MISMATCH, HELD] }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string, maxLength: 512 }
+      responses:
+        '200':
+          description: One page.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DispatchList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
     post:
       tags: [dispatches]
       operationId: dispatchOperation
@@ -473,6 +898,38 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DispatchResult' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/Internal' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/dispatches/{op_ref}/detail:
+    get:
+      tags: [dispatches]
+      operationId: getDispatchDetail
+      summary: Module 1 §5A. Observer or operator reads the investigation view of a dispatched operation.
+      description: |
+        One consistent read snapshot: the immutable source and action
+        revision, the raw execution state, the last connector outcome,
+        destination order and confirmed facts when known, the drift flag,
+        this operation's own exposure in its unit, the reconciliation case
+        with its findings and repairs (read from the recovery anchor), the
+        latest independent observation, the evidence status, the commands an
+        operator may try next and the evidence that is missing. A missing
+        anchor, observation or signature is listed in omitted_evidence rather
+        than shown as "nothing". A drift flag on a committed operation keeps
+        the exposure CONSUMED and opens a new case; it never looks like a
+        plain success.
+      x-steelmatter-principals: [observer, operator]
+      parameters:
+        - $ref: '#/components/parameters/OpRef'
+      responses:
+        '200':
+          description: The detail view.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DispatchDetail' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -851,6 +1308,26 @@ components:
       in: path
       required: true
       schema: { $ref: '#/components/schemas/Identifier' }
+    RouteId:
+      name: route_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Identifier' }
+    AssessmentId:
+      name: assessment_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Identifier' }
+    GrantId:
+      name: grant_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Identifier' }
+    PoolId:
+      name: pool_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Identifier' }
 
   responses:
     BadRequest:
@@ -954,13 +1431,20 @@ components:
         - APPROVAL_REQUIRED
         - APPROVAL_STALE
         - ARITHMETIC_OVERFLOW
+        - ASSESSMENT_CONFLICT
         - AUDIENCE_MISMATCH
         - AUTHORITY_REVOKED
+        - CAPACITY_BELOW_EXPOSURE
+        - CAPACITY_EXHAUSTED
+        - CEILING_EXCEEDED
+        - CONTAINED
         - CLOCK_UNHEALTHY
         - DELIVERY_REVISION_STALE
         - DUPLICATE_KEY
         - DUPLICATE_LINE_ITEM
         - FORBIDDEN
+        - GRANT_REQUEST_CONFLICT
+        - GRANT_SCOPE_EXCEEDS_PARENT
         - INTERNAL_ERROR
         - INVALID_ENCODING
         - INVALID_JSON
@@ -982,6 +1466,8 @@ components:
         - PAYLOAD_TOO_LARGE
         - PERMIT_EXPIRED
         - PERMIT_NOT_ACTIVE
+        - POLICY_DENIED
+        - POOL_REQUEST_CONFLICT
         - RATE_LIMITED
         - RETRIES_EXHAUSTED
         - REVISION_STALE
@@ -1002,8 +1488,10 @@ components:
         - APPROVAL_STALE
         - AUTHORITY_REVOKED
         - CAPACITY_EXHAUSTED
+        - CEILING_EXCEEDED
         - DELIVERY_NOT_PERMITTED
         - MANDATE_EXPIRED
+        - POLICY_DENIED
         - SUPPLIER_NOT_PERMITTED
 
     Line:
@@ -1057,6 +1545,63 @@ components:
           maxItems: 100
           items: { $ref: '#/components/schemas/Line' }
         tax_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+    ActionKindID:
+      type: string
+      enum: [purchase_order.issue, service.restart, software.deploy, code.merge, file.deliver, ai.allowance, billing.credit, credential.rotate]
+      description: A registered action kind (GET /v1/action-kinds reports which this deployment may execute).
+    ProposedRestart:
+      description: |
+        Material fields an issuer may propose for a service.restart (Module 1 §5E). Server-owned: tenant_id,
+        instruction_id, action_revision, actor_id, audience, service_revision and region_revision (read from the
+        destination's protected service and region definitions). The service is the action's counterparty and the
+        region its location: both must lie within the mandate's supplier_ids and delivery_ids. The permit holds
+        amount_minor 0; only SLOTS and WINDOW pools bound to the mandate apply.
+      type: object
+      additionalProperties: false
+      required: [service, environment, region, window_from, window_until, require_other_region_serving]
+      properties:
+        service: { $ref: '#/components/schemas/Identifier' }
+        environment: { $ref: '#/components/schemas/Identifier' }
+        region: { $ref: '#/components/schemas/Identifier' }
+        window_from: { $ref: '#/components/schemas/Timestamp' }
+        window_until: { $ref: '#/components/schemas/Timestamp' }
+        require_other_region_serving: { type: boolean }
+    ProposedDeploy:
+      description: |
+        Material fields an issuer may propose for a software.deploy (the deployment route). Server-owned and
+        refused when proposed: tenant_id, instruction_id, action_revision, actor_id, audience, service_revision,
+        region_revision (the destination's protected revisions; the region's moves with every accepted rollout) and
+        base_artifact_digest (what the destination's observer reports is running). expected_base_rollout may be
+        stated; when omitted the service uses the running rollout, and a stated value that is no longer running is
+        refused (409 DELIVERY_REVISION_STALE). The service is the action's counterparty and the region its location:
+        both must lie within the mandate's supplier_ids and delivery_ids. artifact_digest is an immutable digest;
+        a tag is refused. The permit holds amount_minor 0; only SLOTS and WINDOW pools bound to the mandate apply.
+      type: object
+      additionalProperties: false
+      required: [profile_version, repository_id, source_revision, artifact_digest, service_id, environment_id, region_id, strategy, max_unavailable]
+      properties:
+        profile_version: { const: 1 }
+        repository_id: { $ref: '#/components/schemas/Identifier' }
+        source_revision: { type: string, pattern: '^[0-9a-f]{40}$' }
+        artifact_digest: { type: string, pattern: '^sha256:[0-9a-f]{64}$' }
+        service_id: { $ref: '#/components/schemas/Identifier' }
+        environment_id: { $ref: '#/components/schemas/Identifier' }
+        region_id: { $ref: '#/components/schemas/Identifier' }
+        expected_base_rollout: { $ref: '#/components/schemas/Identifier' }
+        strategy: { enum: [rolling, recreate] }
+        max_unavailable: { type: integer, minimum: 0, maximum: 1000 }
+    ActionOfAnyKind:
+      description: |
+        The canonical action of its kind. A purchase action has no kind field; a service.restart action names kind
+        service.restart. An action of an action profile kind (software.deploy, code.merge, file.deliver, ai.allowance,
+        billing.credit, credential.rotate) names its kind and profile_version, and is defined by the closed schema
+        schemas/action.<name>.schema.json of a build that ships that kind (for example action.software-deploy); a
+        build that does not ship the schema does not have the kind.
+      oneOf:
+        - $ref: '../schemas/action.schema.json'
+        - $ref: '../schemas/action.service-restart.schema.json'
+        - description: An action of an action profile kind, closed by that kind's own schema.
+          required: [kind, profile_version]
 
     MandateCreateRequest:
       description: tenant_id, issuer_id (the authenticated owner), mandate_id, revision, control_epoch and issued_at are server-owned.
@@ -1064,6 +1609,10 @@ components:
       additionalProperties: false
       required: [actor_ids, audience, supplier_ids, delivery_ids, currency, limit_minor, expires_at]
       properties:
+        kind:
+          type: string
+          enum: [purchase_order.issue, service.restart, software.deploy, code.merge, file.deliver, ai.allowance, billing.credit, credential.rotate]
+          description: The single action kind to authorize. Defaults to the route's sole configured kind, or purchasing on a mixed route.
         actor_ids:
           type: array
           minItems: 1
@@ -1128,14 +1677,37 @@ components:
     InstructionCreateRequest:
       type: object
       additionalProperties: false
-      required: [source_system, source_record_id, mandate_id, proposed_action]
+      description: >-
+        kind selects the material (Module 1 §5E): purchase_order.issue (the default) carries proposed_action and
+        service.restart carries restart; each refuses the other's fields. A kind this deployment cannot execute is
+        refused (422 ADAPTER_UNSUPPORTED, KIND_NOT_ENABLED); accepting a kind string never adds a route.
+      required: [source_system, source_record_id, mandate_id]
       properties:
         source_system: { $ref: '#/components/schemas/Identifier' }
         source_record_id: { $ref: '#/components/schemas/Identifier' }
         mandate_id: { $ref: '#/components/schemas/Identifier' }
+        kind: { $ref: '#/components/schemas/ActionKindID' }
         proposed_action: { $ref: '#/components/schemas/ProposedAction' }
+        restart: { $ref: '#/components/schemas/ProposedRestart' }
+        material:
+          description: The material of an action profile kind (software.deploy); refused with any other kind.
+          oneOf: [{ $ref: '#/components/schemas/ProposedDeploy' }]
         client_request_id:
           description: Correlation only; never part of identity or idempotency.
+          allOf: [{ $ref: '#/components/schemas/Identifier' }]
+        grant_id:
+          description: >-
+            Module 1 §5C. The delegated grant under the mandate the instruction is placed under. The assigned actor,
+            supplier and delivery must lie within the lineage's effective scope; the per-operation ceiling and
+            validity are checked at evaluation and admission. Part of the request identity.
+          allOf: [{ $ref: '#/components/schemas/Identifier' }]
+        reverses_op_ref:
+          description: >-
+            Build specification B11. An earlier operation of this tenant that this instruction reverses (for example the
+            rollback of a deployment). The reversal is an ordinary instruction with its own approval, permit, operation and
+            evidence; the original is never changed. The original must have been dispatched, be of the same kind and act on
+            the same counterparty and location (404 when it does not exist, 409 ACTION_CHANGED otherwise; 422
+            ADAPTER_UNSUPPORTED on a build that does not record reversals). Part of the request identity.
           allOf: [{ $ref: '#/components/schemas/Identifier' }]
     InstructionResponse:
       type: object
@@ -1148,7 +1720,7 @@ components:
         mandate_id: { $ref: '#/components/schemas/Identifier' }
         actor_id: { $ref: '#/components/schemas/Identifier' }
         action_revision: { $ref: '#/components/schemas/PositiveInteger' }
-        action: { $ref: '../schemas/action.schema.json' }
+        action: { $ref: '#/components/schemas/ActionOfAnyKind' }
         action_digest: { $ref: '#/components/schemas/Digest' }
         status:
           type: string
@@ -1157,14 +1729,26 @@ components:
         superseded_by:
           description: Present only when status is SUPERSEDED.
           allOf: [{ $ref: '#/components/schemas/Identifier' }]
+        grant_id:
+          description: Module 1 §5C. The delegated grant the instruction was placed under, if any.
+          allOf: [{ $ref: '#/components/schemas/Identifier' }]
+        reverses_op_ref:
+          description: Build specification B11. The earlier operation this instruction reverses, if any.
+          allOf: [{ $ref: '#/components/schemas/Identifier' }]
     AmendmentRequest:
       type: object
       additionalProperties: false
-      required: [amendment_id, expected_action_revision, proposed_action]
+      description: An amendment keeps the instruction's kind; the material of the kind is carried as at creation.
+      required: [amendment_id, expected_action_revision]
       properties:
         amendment_id: { $ref: '#/components/schemas/Identifier' }
         expected_action_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        kind: { $ref: '#/components/schemas/ActionKindID' }
         proposed_action: { $ref: '#/components/schemas/ProposedAction' }
+        restart: { $ref: '#/components/schemas/ProposedRestart' }
+        material:
+          description: The material of an action profile kind (software.deploy); refused with any other kind.
+          oneOf: [{ $ref: '#/components/schemas/ProposedDeploy' }]
     AmendmentResponse:
       type: object
       additionalProperties: false
@@ -1174,7 +1758,7 @@ components:
         instruction_id: { $ref: '#/components/schemas/Identifier' }
         previous_action_revision: { $ref: '#/components/schemas/PositiveInteger' }
         action_revision: { $ref: '#/components/schemas/PositiveInteger' }
-        action: { $ref: '../schemas/action.schema.json' }
+        action: { $ref: '#/components/schemas/ActionOfAnyKind' }
         action_digest: { $ref: '#/components/schemas/Digest' }
         invalidated_permit_ids:
           type: array
@@ -1194,6 +1778,18 @@ components:
       properties:
         instruction_id: { $ref: '#/components/schemas/Identifier' }
         action_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        session:
+          description: >-
+            Evaluation only. The host session the actor is working in. The permit is bound to that session's recorded
+            context and admission rechecks it; a frozen session, one the service has no record of for this actor, or one
+            carrying a denied label is refused (403 CONTAINED). A build without host session context refuses the field
+            (422 ADAPTER_UNSUPPORTED). Simulation does not accept it.
+          type: object
+          additionalProperties: false
+          required: [connection_id, session_id]
+          properties:
+            connection_id: { $ref: '#/components/schemas/Identifier' }
+            session_id: { type: string, minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_.:-]+$' }
     PermitIssued:
       type: object
       additionalProperties: false
@@ -1203,7 +1799,7 @@ components:
         permit: { $ref: '../schemas/permit.schema.json' }
         permit_jws: { $ref: '#/components/schemas/CompactJWS' }
         permit_digest: { $ref: '#/components/schemas/Digest' }
-        action: { $ref: '../schemas/action.schema.json' }
+        action: { $ref: '#/components/schemas/ActionOfAnyKind' }
         action_digest: { $ref: '#/components/schemas/Digest' }
     Denied:
       type: object
@@ -1230,7 +1826,7 @@ components:
       additionalProperties: false
       required: [action, permit_jws]
       properties:
-        action: { $ref: '../schemas/action.schema.json' }
+        action: { $ref: '#/components/schemas/ActionOfAnyKind' }
         permit_jws: { $ref: '#/components/schemas/CompactJWS' }
     TargetRef:
       type: object
@@ -1302,7 +1898,7 @@ components:
       properties:
         operation_id: { $ref: '#/components/schemas/Identifier' }
         evidence: { type: string, enum: [PENDING, AVAILABLE, INVALID] }
-        action: { $ref: '../schemas/action.schema.json' }
+        action: { $ref: '#/components/schemas/ActionOfAnyKind' }
         records:
           type: object
           additionalProperties: false
@@ -1311,6 +1907,23 @@ components:
             permit_jws: { $ref: '#/components/schemas/CompactJWS' }
             execution_jws: { $ref: '#/components/schemas/CompactJWS' }
             observation_jws: { $ref: '#/components/schemas/CompactJWS' }
+            control_jws:
+              allOf: [{ $ref: '#/components/schemas/CompactJWS' }]
+              description: |
+                Module 1 control record (SM-CONTROL+JWS): the policy decision,
+                assessment, approval binding, grant lineage and pool
+                allocations the operation was admitted under, bound to the
+                action, permit and execution digests. Absent until the
+                evidence worker has built and signed it, or when the service
+                has no control signing key.
+            flight_jws:
+              allOf: [{ $ref: '#/components/schemas/CompactJWS' }]
+              description: |
+                Build specification B11 flight record (SM-FLIGHT+JWS): the
+                ordered sequence of what the decision consumed, what was
+                dispatched and what was independently observed, one entry
+                per fact with the digest of its material. Present only on a
+                deployment whose service key holds the SM-FLIGHT+JWS purpose.
         links:
           type: object
           additionalProperties: false
@@ -1321,9 +1934,33 @@ components:
             mandate_digest: { $ref: '#/components/schemas/Digest' }
             permit_digest: { $ref: '#/components/schemas/Digest' }
             execution_digest: { $ref: '#/components/schemas/Digest' }
+            control_digest: { $ref: '#/components/schemas/Digest' }
+            flight_digest: { $ref: '#/components/schemas/Digest' }
             obligation_id: { $ref: '#/components/schemas/Identifier' }
+        flight:
+          type: object
+          additionalProperties: false
+          description: |
+            The materials of the flight record's entries, keyed by entry
+            number. They are not signed: the flight record signs each one's
+            digest. A material may be withheld from an export; it is then
+            listed in omitted and cannot be recomputed by the reader.
+          required: [materials, omitted]
+          properties:
+            materials:
+              description: A JSON object keyed by entry number (as a decimal string); each value is the material object of that entry. Its shape depends on the entry type, so it is not constrained here.
+            omitted:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [seq, type, reason]
+                properties:
+                  seq: { $ref: '#/components/schemas/PositiveInteger' }
+                  type: { type: string, maxLength: 64 }
+                  reason: { type: string, maxLength: 512 }
         incomplete:
-          description: Missing records or links, e.g. "execution_jws", "observation_jws". Empty when complete.
+          description: Missing records or links, e.g. "execution_jws", "observation_jws", "control_jws". Empty when complete.
           type: array
           items: { type: string, maxLength: 128 }
     AdapterAssurance:
@@ -1369,6 +2006,751 @@ components:
           description: >-
             Set on a committed operation whose order changed at the destination afterwards (lost in a restore,
             deleted, or edited or cancelled). The amount stays committed; record a finding.
+    KindCapability:
+      type: object
+      additionalProperties: false
+      required: [execute, lookup, fence, observe, readiness, proves_no_effect, auto_retry, dedupe_horizon, stable_identity]
+      properties:
+        execute: { type: boolean }
+        lookup: { type: boolean }
+        fence: { type: boolean }
+        observe: { type: boolean }
+        readiness: { type: boolean }
+        proves_no_effect: { type: boolean }
+        auto_retry: { type: boolean }
+        dedupe_horizon: { type: string, maxLength: 200 }
+        stable_identity: { type: string, maxLength: 200 }
+    KindResources:
+      type: object
+      additionalProperties: false
+      required: [monetary, pool_kinds, consume_on, release_slot_on]
+      properties:
+        monetary: { type: boolean }
+        unit: { type: string, maxLength: 32 }
+        pool_kinds:
+          type: array
+          items: { type: string, enum: [CAPACITY, SLOTS, WINDOW] }
+        consume_on: { type: string, maxLength: 200 }
+        release_slot_on: { type: string, maxLength: 200 }
+    ActionKind:
+      type: object
+      additionalProperties: false
+      required: [id, version, schema_id, digest_kind, material_fields, source_identity, evidence_profile, capability, resources, qualification, enabled]
+      properties:
+        id: { type: string, enum: [purchase_order.issue, service.restart, software.deploy, code.merge, file.deliver, ai.allowance, billing.credit, credential.rotate] }
+        version: { type: integer, minimum: 1 }
+        schema_id: { type: string, maxLength: 128 }
+        digest_kind: { type: string, maxLength: 64 }
+        material_fields:
+          type: array
+          items: { type: string, maxLength: 64 }
+        source_identity: { type: string, maxLength: 200 }
+        evidence_profile: { type: string, maxLength: 200 }
+        capability: { $ref: '#/components/schemas/KindCapability' }
+        resources: { $ref: '#/components/schemas/KindResources' }
+        qualification: { type: string, enum: [QUALIFIED, OBSERVE_ONLY, NOT_QUALIFIED] }
+        enabled: { type: boolean }
+    ActionKinds:
+      type: object
+      additionalProperties: false
+      required: [route_id, adapter_id, kinds]
+      properties:
+        route_id: { $ref: '#/components/schemas/Identifier' }
+        adapter_id: { $ref: '#/components/schemas/Identifier' }
+        kinds:
+          type: array
+          items: { $ref: '#/components/schemas/ActionKind' }
+    PoolBinding:
+      type: object
+      additionalProperties: false
+      required: [mandate_id]
+      properties:
+        mandate_id: { $ref: '#/components/schemas/Identifier' }
+        grant_id:
+          allOf: [{ $ref: '#/components/schemas/Identifier' }]
+          description: Bind only the operations under this grant subtree; absent binds the whole mandate.
+    PoolCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [pool_id, kind, unit, capacity, bindings]
+      properties:
+        pool_id: { $ref: '#/components/schemas/Identifier' }
+        kind: { type: string, enum: [CAPACITY, SLOTS, WINDOW] }
+        unit: { type: string, minLength: 1, maxLength: 32, description: INR for CAPACITY, slot for SLOTS, count for WINDOW. }
+        capacity: { $ref: '#/components/schemas/NonNegativeInteger' }
+        window_seconds: { type: integer, minimum: 1, maximum: 31536000, description: WINDOW pools only. }
+        bindings:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: '#/components/schemas/PoolBinding' }
+    PoolView:
+      type: object
+      additionalProperties: false
+      required: [pool_id, kind, unit, capacity, revision, status, owner_id, bindings, held, consumed, available, created_at, updated_at, as_of]
+      properties:
+        pool_id: { $ref: '#/components/schemas/Identifier' }
+        kind: { type: string, enum: [CAPACITY, SLOTS, WINDOW] }
+        unit: { type: string, maxLength: 32 }
+        capacity: { $ref: '#/components/schemas/NonNegativeInteger' }
+        revision: { $ref: '#/components/schemas/PositiveInteger' }
+        window_seconds: { type: integer, minimum: 1, maximum: 31536000 }
+        status: { type: string, enum: [ACTIVE, FENCED] }
+        owner_id: { $ref: '#/components/schemas/Identifier' }
+        bindings:
+          type: array
+          items: { $ref: '#/components/schemas/PoolBinding' }
+        held:
+          allOf: [{ $ref: '#/components/schemas/NonNegativeInteger' }]
+          description: In the pool's unit. For WINDOW pools, the admissions counted inside the current window.
+        consumed: { $ref: '#/components/schemas/NonNegativeInteger' }
+        available:
+          type: integer
+          minimum: -9007199254740991
+          maximum: 9007199254740991
+          description: capacity minus held minus consumed (CAPACITY) or capacity minus held (SLOTS, WINDOW).
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+        updated_at: { $ref: '#/components/schemas/Timestamp' }
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+    PoolAdjustmentRequest:
+      type: object
+      additionalProperties: false
+      required: [adjustment_id, expected_revision, delta, reason, evidence_ref]
+      properties:
+        adjustment_id: { $ref: '#/components/schemas/Identifier' }
+        expected_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        delta:
+          type: integer
+          minimum: -9007199254740991
+          maximum: 9007199254740991
+          description: Signed; the new capacity is capacity + delta. Zero is refused.
+        reason: { type: string, minLength: 1, maxLength: 2000 }
+        evidence_ref: { type: string, minLength: 1, maxLength: 512 }
+    GrantCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, actor_ids, supplier_ids, delivery_ids, ceiling_minor, valid_until]
+      properties:
+        request_id: { $ref: '#/components/schemas/Identifier' }
+        parent_grant_id: { $ref: '#/components/schemas/Identifier' }
+        expected_parent_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        actor_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: '#/components/schemas/Identifier' }
+        supplier_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: '#/components/schemas/Identifier' }
+        delivery_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: '#/components/schemas/Identifier' }
+        ceiling_minor:
+          allOf: [{ $ref: '#/components/schemas/PositiveInteger' }]
+          description: Per-operation ceiling in integer paise; at most the parent's effective ceiling.
+        valid_from: { $ref: '#/components/schemas/Timestamp' }
+        valid_until: { $ref: '#/components/schemas/Timestamp' }
+    GrantView:
+      type: object
+      additionalProperties: false
+      required: [grant_id, mandate_id, depth, revision, status, owner_id, audience, action_kinds, actor_ids, supplier_ids, delivery_ids, ceiling_minor, currency, valid_from, valid_until, scope_digest, created_at]
+      properties:
+        grant_id: { $ref: '#/components/schemas/Identifier' }
+        mandate_id: { $ref: '#/components/schemas/Identifier' }
+        parent_grant_id: { $ref: '#/components/schemas/Identifier' }
+        depth: { type: integer, minimum: 1, maximum: 8 }
+        revision: { $ref: '#/components/schemas/PositiveInteger' }
+        status: { type: string, enum: [ACTIVE, REVOKED] }
+        owner_id: { $ref: '#/components/schemas/Identifier' }
+        audience: { $ref: '#/components/schemas/Identifier' }
+        action_kinds:
+          type: array
+          items: { type: string, enum: [purchase_order.issue] }
+        actor_ids:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        supplier_ids:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        delivery_ids:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        ceiling_minor: { $ref: '#/components/schemas/PositiveInteger' }
+        currency: { type: string, enum: [INR] }
+        valid_from: { $ref: '#/components/schemas/Timestamp' }
+        valid_until: { $ref: '#/components/schemas/Timestamp' }
+        scope_digest: { $ref: '#/components/schemas/Digest' }
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+        revoked_at: { $ref: '#/components/schemas/Timestamp' }
+    EffectiveScope:
+      type: object
+      additionalProperties: false
+      description: The intersection from the mandate down to the grant; live says whether the whole lineage authorises new effects now.
+      required: [actor_ids, supplier_ids, delivery_ids, ceiling_minor, valid_from, valid_until, live, chain_digest]
+      properties:
+        actor_ids:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        supplier_ids:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        delivery_ids:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        ceiling_minor: { $ref: '#/components/schemas/PositiveInteger' }
+        valid_from: { $ref: '#/components/schemas/Timestamp' }
+        valid_until: { $ref: '#/components/schemas/Timestamp' }
+        live: { type: boolean }
+        reason: { type: string, maxLength: 200 }
+        chain_digest: { $ref: '#/components/schemas/Digest' }
+    GrantLineage:
+      type: object
+      additionalProperties: false
+      required: [grant, lineage, effective, as_of]
+      properties:
+        grant: { $ref: '#/components/schemas/GrantView' }
+        lineage:
+          type: array
+          maxItems: 8
+          items: { $ref: '#/components/schemas/GrantView' }
+        effective: { $ref: '#/components/schemas/EffectiveScope' }
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+    GrantRevokeResponse:
+      type: object
+      additionalProperties: false
+      required: [grant_id, status, revoked_at, revoked_grant_ids, released_minor, released_permit_ids, in_flight, buckets]
+      properties:
+        grant_id: { $ref: '#/components/schemas/Identifier' }
+        status: { type: string, enum: [REVOKED] }
+        revoked_at: { $ref: '#/components/schemas/Timestamp' }
+        revoked_grant_ids:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        released_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        released_permit_ids:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        in_flight:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        buckets: { $ref: '#/components/schemas/Buckets' }
+    PolicyCondition:
+      type: object
+      additionalProperties: false
+      description: All set members must hold; an empty condition never matches.
+      properties:
+        reason_code: { $ref: '#/components/schemas/Identifier' }
+        check_failed: { $ref: '#/components/schemas/Identifier' }
+        amount_above_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        supplier_in:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: '#/components/schemas/Identifier' }
+    PolicyRule:
+      type: object
+      additionalProperties: false
+      required: [id, when, outcome]
+      properties:
+        id: { $ref: '#/components/schemas/Identifier' }
+        when: { $ref: '#/components/schemas/PolicyCondition' }
+        outcome: { type: string, enum: [ALLOW, REQUIRE_APPROVAL, DENY] }
+        obligation: { type: string, enum: [INDEPENDENT_REVIEW] }
+    PolicyRules:
+      type: object
+      additionalProperties: false
+      description: >-
+        Rules language version 1 (core/policy). DENY outranks REQUIRE_APPROVAL outranks ALLOW. Unusable mandatory
+        input denies with a typed reason; a missing advisory check applies advisory_fallback and keeps its reason.
+      required: [version, intelligence, default]
+      properties:
+        version: { type: integer, enum: [1] }
+        intelligence: { type: string, enum: [DISABLED, REQUIRED, ADVISORY] }
+        profile_version: { $ref: '#/components/schemas/Identifier' }
+        required_checks:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        advisory_checks:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        max_age_seconds: { type: integer, minimum: 0, maximum: 31536000 }
+        allowed_modes:
+          type: array
+          items: { type: string, enum: [ENFORCE] }
+        rules:
+          type: array
+          items: { $ref: '#/components/schemas/PolicyRule' }
+        default: { type: string, enum: [ALLOW, REQUIRE_APPROVAL, DENY] }
+        advisory_fallback: { type: string, enum: [ALLOW, REQUIRE_APPROVAL] }
+    PolicyPublishRequest:
+      type: object
+      additionalProperties: false
+      required: [route_id, expected_revision, rules]
+      properties:
+        route_id: { $ref: '#/components/schemas/Identifier' }
+        expected_revision: { $ref: '#/components/schemas/NonNegativeInteger' }
+        rules: { $ref: '#/components/schemas/PolicyRules' }
+        reason: { type: string, minLength: 1, maxLength: 2000 }
+    PolicyVersion:
+      type: object
+      additionalProperties: false
+      required: [route_id, revision, previous_revision, rules, rules_digest, issued_by, effective_at, active]
+      properties:
+        route_id: { $ref: '#/components/schemas/Identifier' }
+        revision: { $ref: '#/components/schemas/PositiveInteger' }
+        previous_revision: { $ref: '#/components/schemas/NonNegativeInteger' }
+        rules: { $ref: '#/components/schemas/PolicyRules' }
+        rules_digest: { $ref: '#/components/schemas/Digest' }
+        issued_by: { $ref: '#/components/schemas/Identifier' }
+        reason: { type: string, maxLength: 2000 }
+        effective_at: { $ref: '#/components/schemas/Timestamp' }
+        active: { type: boolean }
+    CheckResult:
+      type: object
+      additionalProperties: false
+      required: [name, status]
+      properties:
+        name: { $ref: '#/components/schemas/Identifier' }
+        status: { type: string, enum: [PASS, FAIL, UNAVAILABLE] }
+        reason_codes:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/Identifier' }
+    AssessmentSubmission:
+      type: object
+      additionalProperties: false
+      required: [assessment_id, instruction_id, action_revision, action_digest, route_id, context_digest, profile_version, mode, run_status, observed_at, expires_at, checks]
+      properties:
+        assessment_id: { $ref: '#/components/schemas/Identifier' }
+        instruction_id: { $ref: '#/components/schemas/Identifier' }
+        action_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        action_digest: { $ref: '#/components/schemas/Digest' }
+        route_id: { $ref: '#/components/schemas/Identifier' }
+        context_digest: { $ref: '#/components/schemas/Digest' }
+        profile_version: { $ref: '#/components/schemas/Identifier' }
+        mode: { type: string, enum: [ENFORCE, SHADOW] }
+        run_status: { type: string, enum: [COMPLETE, PARTIAL, FAILED] }
+        observed_at: { $ref: '#/components/schemas/Timestamp' }
+        expires_at: { $ref: '#/components/schemas/Timestamp' }
+        checks:
+          type: array
+          maxItems: 50
+          description: One result per named check; a repeated name is refused.
+          items: { $ref: '#/components/schemas/CheckResult' }
+    AssessmentReceipt:
+      type: object
+      additionalProperties: false
+      required: [assessment_id, instruction_id, action_revision, content_digest, recorded_at, subject_matches]
+      properties:
+        assessment_id: { $ref: '#/components/schemas/Identifier' }
+        instruction_id: { $ref: '#/components/schemas/Identifier' }
+        action_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        content_digest: { $ref: '#/components/schemas/Digest' }
+        recorded_at: { $ref: '#/components/schemas/Timestamp' }
+        subject_matches: { type: boolean }
+    AssessmentView:
+      type: object
+      additionalProperties: false
+      description: One recorded assessment, as its producer submitted it.
+      required: [assessment_id, instruction_id, action_revision, action_digest, route_id, context_digest, profile_version, mode, run_status, observed_at, expires_at, recorded_at, checks, producer_id]
+      properties:
+        assessment_id: { $ref: '#/components/schemas/Identifier' }
+        instruction_id: { $ref: '#/components/schemas/Identifier' }
+        action_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        action_digest: { $ref: '#/components/schemas/Digest' }
+        route_id: { $ref: '#/components/schemas/Identifier' }
+        context_digest: { $ref: '#/components/schemas/Digest' }
+        profile_version: { $ref: '#/components/schemas/Identifier' }
+        mode: { type: string, enum: [ENFORCE, SHADOW] }
+        run_status: { type: string, enum: [COMPLETE, PARTIAL, FAILED] }
+        observed_at: { $ref: '#/components/schemas/Timestamp' }
+        expires_at: { $ref: '#/components/schemas/Timestamp' }
+        recorded_at: { $ref: '#/components/schemas/Timestamp' }
+        checks:
+          type: array
+          maxItems: 50
+          description: One result per named check, ordered by name.
+          items: { $ref: '#/components/schemas/CheckResult' }
+        producer_id: { $ref: '#/components/schemas/Identifier' }
+    PolicyView:
+      type: object
+      additionalProperties: false
+      required: [policy_version, outcome, reasons, obligations, missing_checks, context_digest]
+      properties:
+        policy_version: { type: string, maxLength: 160, description: route_id@revision. }
+        outcome: { type: string, enum: [ALLOW, REQUIRE_APPROVAL, DENY] }
+        reasons:
+          type: array
+          items: { type: string, maxLength: 128 }
+        obligations:
+          type: array
+          items: { type: string, enum: [INDEPENDENT_REVIEW] }
+        missing_checks:
+          type: array
+          items: { $ref: '#/components/schemas/Identifier' }
+        assessment_id: { $ref: '#/components/schemas/Identifier' }
+        context_digest: { $ref: '#/components/schemas/Digest' }
+        expires_at: { $ref: '#/components/schemas/Timestamp' }
+        decision_id: { $ref: '#/components/schemas/Identifier' }
+        shadow_assessment_id:
+          allOf: [{ $ref: '#/components/schemas/Identifier' }]
+          description: >-
+            Present on the review view when the latest assessment of the action is a SHADOW one. It is
+            readable at GET /v1/assessments/{assessment_id} and never changes the decision.
+        review_token:
+          type: string
+          maxLength: 256
+          description: Present for an entitled, separated approver when the decision carries a review obligation.
+    MaterialView:
+      type: object
+      additionalProperties: false
+      description: The readable material action (Module 1 §5A). The digest is supporting evidence, not the explanation.
+      required: [kind, operation, supplier_id, supplier_revision, delivery_id, currency, lines, amount_minor]
+      properties:
+        kind: { $ref: '#/components/schemas/ActionKindID' }
+        restart:
+          description: The material of a service.restart (Module 1 §5E); the purchase fields are then empty and amount_minor is 0.
+          allOf: [{ $ref: '../schemas/action.service-restart.schema.json' }]
+        material:
+          description: The material fields of an action profile kind (software.deploy), envelope fields excluded; amount_minor is then what the kind holds (0 for a deployment).
+        operation: { type: string, enum: [purchase_order.issue, service.restart, software.deploy, code.merge, file.deliver, ai.allowance, billing.credit, credential.rotate] }
+        supplier_id: { $ref: '#/components/schemas/Identifier' }
+        supplier_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        delivery_id: { $ref: '#/components/schemas/Identifier' }
+        delivery_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        currency: { type: string, enum: [INR] }
+        lines:
+          type: array
+          items: { $ref: '#/components/schemas/Line' }
+        amount_untaxed_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        tax_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        amount_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+    ApprovalObligation:
+      type: object
+      additionalProperties: false
+      required: [required, state]
+      properties:
+        required: { type: boolean }
+        threshold_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        state: { type: string, enum: [NOT_REQUIRED, PENDING, APPROVED, REJECTED, STALE] }
+        reason: { type: string, maxLength: 200 }
+    DecisionView:
+      type: object
+      additionalProperties: false
+      required: [approval_id, decision, approver_id, action_digest, supplier_revision, mandate_revision, control_epoch, decided_at]
+      properties:
+        approval_id: { $ref: '#/components/schemas/Identifier' }
+        decision: { type: string, enum: [APPROVED, REJECTED] }
+        approver_id: { $ref: '#/components/schemas/Identifier' }
+        action_digest: { $ref: '#/components/schemas/Digest' }
+        supplier_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        mandate_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        control_epoch: { $ref: '#/components/schemas/PositiveInteger' }
+        decided_at: { $ref: '#/components/schemas/Timestamp' }
+        note: { type: string, maxLength: 2000 }
+    ReservationView:
+      type: object
+      additionalProperties: false
+      description: This operation's own allocation, never the mandate's total.
+      required: [state, amount_minor, unit]
+      properties:
+        state: { type: string, enum: [NONE, HELD, CONSUMED, RELEASED] }
+        amount_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        unit: { type: string, enum: [INR] }
+        permit_id: { $ref: '#/components/schemas/Identifier' }
+        operation_id: { $ref: '#/components/schemas/Identifier' }
+    ReviewView:
+      type: object
+      additionalProperties: false
+      required: [instruction_id, mandate_id, actor_id, action_revision, action_digest, status, material, currency, amount_minor, approval, reservation, execution, permitted_actions, as_of]
+      properties:
+        instruction_id: { $ref: '#/components/schemas/Identifier' }
+        source_system: { $ref: '#/components/schemas/Identifier' }
+        source_record_id: { $ref: '#/components/schemas/Identifier' }
+        mandate_id: { $ref: '#/components/schemas/Identifier' }
+        actor_id: { $ref: '#/components/schemas/Identifier' }
+        action_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        action_digest: { $ref: '#/components/schemas/Digest' }
+        status: { type: string, enum: [OPEN, COMMITTED, SUPERSEDED] }
+        material: { $ref: '#/components/schemas/MaterialView' }
+        currency: { type: string, enum: [INR] }
+        amount_minor: { $ref: '#/components/schemas/PositiveInteger' }
+        approval: { $ref: '#/components/schemas/ApprovalObligation' }
+        latest_decision: { $ref: '#/components/schemas/DecisionView' }
+        reservation: { $ref: '#/components/schemas/ReservationView' }
+        execution: { type: string, enum: [NOT_ADMITTED, PENDING, UNRESOLVED, COMMITTED, FENCED, MISMATCH, HELD] }
+        permitted_actions:
+          type: array
+          items: { type: string, enum: [APPROVE, REJECT, WITHDRAW, EVALUATE, AMEND] }
+        policy:
+          allOf: [{ $ref: '#/components/schemas/PolicyView' }]
+          description: The active policy's decision as evaluation would take it now; absent when no policy is active.
+        reverses_op_ref:
+          allOf: [{ $ref: '#/components/schemas/Identifier' }]
+          description: The earlier operation this instruction reverses; absent when it reverses nothing.
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+    RecoveryView:
+      type: object
+      additionalProperties: false
+      required: [state, send_marker, route_proves_no_effect, missing, next]
+      properties:
+        state: { type: string, enum: [IN_PROGRESS, NO_EFFECT_PROVABLE, OUTCOME_NOT_ESTABLISHED, CONFLICT] }
+        send_marker:
+          type: string
+          enum: [QUEUED, SEND_STARTED, NOT_RECORDED]
+          description: QUEUED is provably never sent; NOT_RECORDED proves nothing either way.
+        route_proves_no_effect: { type: boolean }
+        destination_journal:
+          type: object
+          additionalProperties: false
+          required: [create_attempt, create_done, blocked]
+          properties:
+            create_attempt: { type: boolean }
+            create_done: { type: boolean }
+            blocked: { type: boolean }
+        missing:
+          type: array
+          items: { type: string, maxLength: 512 }
+        next:
+          type: array
+          items: { type: string, maxLength: 512 }
+    ExposureView:
+      type: object
+      additionalProperties: false
+      description: >-
+        The operation's own exposure. amount_minor is the reserved ceiling and never changes. Once the
+        operation is settled, committed_minor and released_minor say how the ceiling was split
+        (committed_minor + released_minor = amount_minor) and settlement says on what basis; all three
+        are absent while the reservation is held.
+      required: [state, amount_minor, unit]
+      properties:
+        state: { type: string, enum: [HELD, CONSUMED, RELEASED] }
+        amount_minor: { $ref: '#/components/schemas/PositiveInteger' }
+        unit: { type: string, enum: [INR] }
+        committed_minor:
+          allOf: [{ $ref: '#/components/schemas/NonNegativeInteger' }]
+          description: What the settlement charged to the mandate; for a metered action this may be below amount_minor.
+        released_minor:
+          allOf: [{ $ref: '#/components/schemas/NonNegativeInteger' }]
+          description: What the settlement returned to the mandate.
+        settlement:
+          type: string
+          enum: [FINAL_CHARGE, CEILING]
+          description: >-
+            FINAL_CHARGE when the settlement recorded the split it applied (for a metered action the charge
+            may be below the ceiling); CEILING when it recorded none (a settlement from before final-charge
+            accounting) and the whole reservation was committed or released in one piece.
+        discrepancy:
+          type: string
+          enum: [METERED_COMMITTED_AT_CEILING_WITHOUT_CHARGE]
+          description: >-
+            Present when the recorded settlement is known not to rest on a provider charge: a metered
+            operation committed at its whole ceiling with no charge recorded (a repair or settlement from
+            before the charge proof). The provider's charge may be lower. The record is shown as it stands.
+    ChargeProof:
+      type: object
+      additionalProperties: false
+      description: >-
+        The proof a COMMIT repair of a metered operation rests on: the charge the service itself read in
+        the provider's record of this operation, bound to the tenant, the operation, the destination
+        route, the unit and the digest of that record. Nothing an operator enters is part of it. It is
+        read when the repair is prepared and again at confirmation; if it differs, the confirmation is
+        refused (PROOF_CHANGED) and the repair must be prepared and reviewed again.
+      required: [tenant_id, op_ref, route, kind, unit, exposure_minor, charge_minor, released_minor, record_id, record_digest]
+      properties:
+        tenant_id: { $ref: '#/components/schemas/Identifier' }
+        op_ref: { $ref: '#/components/schemas/Identifier' }
+        route: { type: string, maxLength: 256 }
+        kind: { type: string, maxLength: 64 }
+        unit: { type: string, enum: [INR] }
+        exposure_minor: { $ref: '#/components/schemas/PositiveInteger' }
+        charge_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        released_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        record_id: { type: string, maxLength: 256 }
+        record_digest: { type: string, pattern: '^[0-9a-f]{64}$' }
+    RepairView:
+      type: object
+      additionalProperties: false
+      required: [repair_id, outcome, prepared_by, applied]
+      properties:
+        repair_id: { $ref: '#/components/schemas/Identifier' }
+        outcome: { type: string, enum: [COMMIT, RELEASE, ANCHOR_REPAIR] }
+        prepared_by: { $ref: '#/components/schemas/Identifier' }
+        reviewed_by: { $ref: '#/components/schemas/Identifier' }
+        approved: { type: boolean }
+        confirmed_by: { $ref: '#/components/schemas/Identifier' }
+        applied: { type: boolean }
+        charge: { $ref: '#/components/schemas/ChargeProof' }
+        reviewed_proof_digest: { $ref: '#/components/schemas/Digest' }
+        proof_digest: { $ref: '#/components/schemas/Digest' }
+        proof_changed_since_review: { type: boolean }
+    ReconciliationView:
+      type: object
+      additionalProperties: false
+      required: [case, findings, repairs]
+      properties:
+        case: { type: string, enum: [NOT_NEEDED, PENDING, INVESTIGATING, RESOLVED] }
+        findings: { type: integer, minimum: 0 }
+        repairs:
+          type: array
+          items: { $ref: '#/components/schemas/RepairView' }
+    ObservationView:
+      type: object
+      additionalProperties: false
+      required: [status, observed_at, recorded_at]
+      properties:
+        status: { type: string, enum: [MATCH, MISMATCH, INSUFFICIENT_EVIDENCE] }
+        observed_at: { $ref: '#/components/schemas/Timestamp' }
+        recorded_at: { $ref: '#/components/schemas/Timestamp' }
+    DestinationLine:
+      type: object
+      additionalProperties: false
+      description: One destination order line as the connector reported it (D1 Line).
+      required: [item_ref, quantity, unit_price_minor]
+      properties:
+        item_ref: { type: string, maxLength: 128 }
+        quantity: { $ref: '#/components/schemas/PositiveInteger' }
+        unit_price_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        unit_ref: { type: string, maxLength: 128 }
+        tax_refs:
+          type: array
+          items: { type: string, maxLength: 128 }
+    DestinationOrder:
+      type: object
+      additionalProperties: false
+      description: The destination order facts recorded at commit (D1 Order), exactly as the connector reported them.
+      required: [supplier_revision, id, state, company_ref, delivery_ref, supplier_ref, lines, amount_minor, currency, permit_digest, amount_untaxed_minor, tax_minor, delivery_revision]
+      properties:
+        kind: { $ref: '#/components/schemas/ActionKindID' }
+        record:
+          description: Module 1 §5E. For a non-purchase kind, the destination's record of the effect (a restart job), judged by the kind's comparator.
+          type: object
+          additionalProperties: false
+          properties:
+            service: { $ref: '#/components/schemas/Identifier' }
+            service_revision: { $ref: '#/components/schemas/PositiveInteger' }
+            region: { $ref: '#/components/schemas/Identifier' }
+            region_revision: { $ref: '#/components/schemas/PositiveInteger' }
+            environment: { $ref: '#/components/schemas/Identifier' }
+            job_id: { type: string, maxLength: 128 }
+            state: { type: string, maxLength: 32 }
+            healthy: { type: boolean }
+            old_pid: { $ref: '#/components/schemas/NonNegativeInteger' }
+            new_pid: { $ref: '#/components/schemas/NonNegativeInteger' }
+        supplier_revision: { $ref: '#/components/schemas/NonNegativeInteger' }
+        id: { type: string, maxLength: 128 }
+        state: { type: string, maxLength: 64 }
+        company_ref: { type: string, maxLength: 128 }
+        delivery_ref: { type: string, maxLength: 128 }
+        supplier_ref: { type: string, maxLength: 128 }
+        lines:
+          type: array
+          items: { $ref: '#/components/schemas/DestinationLine' }
+        amount_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        currency: { type: string, maxLength: 8 }
+        permit_digest: { type: string, maxLength: 64 }
+        amount_untaxed_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        tax_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
+        delivery_revision: { $ref: '#/components/schemas/NonNegativeInteger' }
+    DispatchDetail:
+      type: object
+      additionalProperties: false
+      required: [op_ref, instruction_id, source_system, source_record_id, mandate_id, action_revision, action_digest, material, execution, attempts, created_at, updated_at, exposure, reconciliation, evidence, permitted_commands, omitted_evidence, as_of]
+      properties:
+        op_ref: { $ref: '#/components/schemas/Identifier' }
+        instruction_id: { $ref: '#/components/schemas/Identifier' }
+        source_system: { $ref: '#/components/schemas/Identifier' }
+        source_record_id: { $ref: '#/components/schemas/Identifier' }
+        mandate_id: { $ref: '#/components/schemas/Identifier' }
+        action_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        action_digest: { $ref: '#/components/schemas/Digest' }
+        material: { $ref: '#/components/schemas/MaterialView' }
+        execution: { type: string, enum: [PENDING, UNRESOLVED, COMMITTED, FENCED, MISMATCH, HELD] }
+        last_outcome: { type: string, maxLength: 64 }
+        destination_order: { type: string, maxLength: 128 }
+        destination_facts:
+          allOf: [{ $ref: '#/components/schemas/DestinationOrder' }]
+          description: The destination's confirmed order facts, recorded once at commit (D1 Order).
+        conflict:
+          description: >-
+            M1-T15. Present on a MISMATCH: the classified reason (for example DUPLICATE_ROWS, more than one destination
+            row carrying this op_ref) and every destination row reported, exactly as reported; none is selected as success.
+          type: object
+          additionalProperties: false
+          required: [reason, rows]
+          properties:
+            reason: { type: string, maxLength: 64 }
+            rows:
+              type: array
+              maxItems: 64
+              items: { $ref: '#/components/schemas/DestinationOrder' }
+        flag:
+          type: string
+          enum: [ORDER_MISSING_AFTER_RESTORE, ORDER_DELETED_AT_DESTINATION, ORDER_CHANGED_AT_DESTINATION]
+        attempts: { type: integer, minimum: 0 }
+        admitted_at: { $ref: '#/components/schemas/Timestamp' }
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+        updated_at: { $ref: '#/components/schemas/Timestamp' }
+        settled_at: { $ref: '#/components/schemas/Timestamp' }
+        exposure: { $ref: '#/components/schemas/ExposureView' }
+        reconciliation: { $ref: '#/components/schemas/ReconciliationView' }
+        latest_observation: { $ref: '#/components/schemas/ObservationView' }
+        policy:
+          allOf: [{ $ref: '#/components/schemas/PolicyView' }]
+          description: The decision the operation was admitted under; absent when it was admitted without an active policy.
+        approval:
+          allOf: [{ $ref: '#/components/schemas/DecisionView' }]
+          description: >-
+            Approval status, separate from the policy outcome: the latest human decision recorded on the admitted
+            action revision. Absent when no decision was recorded (none was required).
+        approval_after_admission:
+          type: boolean
+          description: Present and true when that decision was recorded after the operation was admitted; it did not govern the admission.
+        recovery:
+          allOf: [{ $ref: '#/components/schemas/RecoveryView' }]
+          description: >-
+            Present while the operation is PENDING, UNRESOLVED, HELD or MISMATCH: what the engine itself can establish
+            about it, what evidence is missing and the next supported steps. A reading, never a decision.
+        evidence: { type: string, enum: [PENDING, AVAILABLE, INVALID] }
+        permitted_commands:
+          type: array
+          items: { type: string, enum: [SETTLE, RECORD_FINDING, PREPARE_REPAIR, REVIEW_REPAIR, CONFIRM_REPAIR] }
+        omitted_evidence:
+          type: array
+          items: { type: string, maxLength: 64 }
+        as_of: { $ref: '#/components/schemas/Timestamp' }
+    DispatchListItem:
+      type: object
+      additionalProperties: false
+      required: [op_ref, instruction_id, action_revision, action_digest, execution, amount_minor, created_at]
+      properties:
+        op_ref: { $ref: '#/components/schemas/Identifier' }
+        instruction_id: { $ref: '#/components/schemas/Identifier' }
+        action_revision: { $ref: '#/components/schemas/PositiveInteger' }
+        action_digest: { $ref: '#/components/schemas/Digest' }
+        execution: { type: string, enum: [PENDING, UNRESOLVED, COMMITTED, FENCED, MISMATCH, HELD] }
+        last_outcome: { type: string, maxLength: 64 }
+        destination_order: { type: string, maxLength: 128 }
+        flag:
+          type: string
+          enum: [ORDER_MISSING_AFTER_RESTORE, ORDER_DELETED_AT_DESTINATION, ORDER_CHANGED_AT_DESTINATION]
+        amount_minor: { $ref: '#/components/schemas/PositiveInteger' }
+        created_at: { $ref: '#/components/schemas/Timestamp' }
+    DispatchList:
+      type: object
+      additionalProperties: false
+      required: [items, as_of]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/DispatchListItem' }
+        next_cursor: { type: string, maxLength: 512 }
+        as_of: { $ref: '#/components/schemas/Timestamp' }
     FindingRequest:
       type: object
       additionalProperties: false
@@ -1420,6 +2802,15 @@ components:
       properties:
         approved: { type: boolean }
         note: { type: string, minLength: 1, maxLength: 2000 }
+        proof_digest:
+          $ref: '#/components/schemas/Digest'
+          description: >-
+            Optional. The proof digest the reviewer was shown
+            (reconciliation.repairs[].proof_digest of the dispatch detail). When
+            it no longer equals the current proof the review is refused with
+            REVISION_STALE. Every review records the digest it was made against,
+            and a confirmation is refused with REVISION_STALE when the proof
+            changed after the review.
     RepairResult:
       type: object
       additionalProperties: false
@@ -1444,6 +2835,14 @@ components:
         action_digest: { type: string, pattern: '^[a-f0-9]{64}$' }
         approved: { type: boolean }
         note: { type: string, minLength: 1, maxLength: 2000 }
+        review_token:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: >-
+            Module 1 §5B. The opaque token from the review view's policy section, binding this decision to
+            the review facts shown. Required to satisfy a policy review obligation; a bare approval is recorded
+            but never satisfies it. A token for facts that have since changed is refused (403 APPROVAL_STALE).
     ApprovalResult:
       type: object
       additionalProperties: false

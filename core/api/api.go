@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/actionkind"
 	"io"
 	"log/slog"
 	"mime"
@@ -52,7 +53,18 @@ func RegisterWith(mux *http.ServeMux, e *engine.Engine, a *auth.Authenticator, o
 	mux.HandleFunc("GET /v1/operations/{operation_id}/evidence", h.wrap(h.evidence))
 	mux.HandleFunc("GET /v1/adapters/{adapter_id}/assurance", h.wrap(h.assurance))
 	h.registerR1(mux)
+	h.registerReads(mux)
+	h.registerPolicy(mux)
+	h.registerGrants(mux)
+	h.registerPools(mux)
+	h.registerActionKinds(mux)
+	for _, register := range extraRoutes {
+		register(h, mux)
+	}
 }
+
+// extraRoutes are endpoint groups a build adds from their own files.
+var extraRoutes []func(h *handlers, mux *http.ServeMux)
 
 type handlers struct {
 	e   *engine.Engine
@@ -237,6 +249,121 @@ func currency(o obj, path string) error {
 	return nil
 }
 
+// proposedOfKind reads the proposal of the request's kind (Module 1 §5E):
+// the purchase kind (default) carries proposed_action; service.restart
+// carries restart. Each refuses the other's material.
+func proposedOfKind(o obj) (engine.ProposedAction, error) {
+	kind := actionkind.PurchaseOrderIssue
+	if _, present := o["kind"]; present {
+		k, ok := o["kind"].(string)
+		if !ok {
+			return engine.ProposedAction{}, bad("SCHEMA_VIOLATION", "kind must be a string")
+		}
+		if _, registered := actionkind.Default.Lookup(k); !registered {
+			return engine.ProposedAction{}, bad("ADAPTER_UNSUPPORTED", "action kind %q is not registered", k)
+		}
+		kind = k
+	}
+	_, hasPurchase := o["proposed_action"]
+	_, hasRestart := o["restart"]
+	switch kind {
+	case actionkind.PurchaseOrderIssue:
+		if hasRestart || !hasPurchase {
+			return engine.ProposedAction{}, bad("SCHEMA_VIOLATION", "a purchase_order.issue request carries proposed_action and no restart material")
+		}
+		return proposed(o, "proposed_action")
+	case actionkind.ServiceRestart:
+		if hasPurchase || !hasRestart {
+			return engine.ProposedAction{}, bad("SCHEMA_VIOLATION", "a service.restart request carries restart and no proposed_action")
+		}
+		return proposedRestart(o, "restart")
+	default:
+		profile := contract.ProfileOfAction(kind)
+		_, hasMaterial := o["material"]
+		if profile == nil {
+			return engine.ProposedAction{}, bad("ADAPTER_UNSUPPORTED", "action kind %q is not registered", kind)
+		}
+		if hasPurchase || hasRestart || !hasMaterial {
+			return engine.ProposedAction{}, bad("SCHEMA_VIOLATION", "a %s request carries material and no other kind's fields", kind)
+		}
+		return proposedProfile(o, profile)
+	}
+}
+
+// proposedProfile decodes the material of an action profile kind. The field
+// set is closed to the profile's material fields; the envelope, protected
+// revisions and resolved fields are server-owned and never accepted. Types
+// and formats are checked by the kind's schema when the action is built.
+func proposedProfile(o obj, profile *contract.ActionProfile) (engine.ProposedAction, error) {
+	pa := engine.ProposedAction{Kind: profile.ActionKind}
+	mo, ok := o["material"].(obj)
+	if !ok {
+		return pa, bad("SCHEMA_VIOLATION", "material must be an object")
+	}
+	owned := map[string]bool{}
+	for _, f := range profile.ServerOwned() {
+		owned[f] = true
+	}
+	allowed := []string{}
+	for _, f := range profile.MaterialFields() {
+		if !owned[f] {
+			allowed = append(allowed, f)
+		}
+	}
+	if err := closed(mo, "material.", nil, allowed); err != nil {
+		return pa, err
+	}
+	for _, f := range []string{profile.Counterparty, profile.Location} {
+		if _, err := ident(mo, f, "material."); err != nil {
+			return pa, err
+		}
+	}
+	pa.Material = map[string]any(mo)
+	return pa, nil
+}
+
+// proposedRestart decodes the closed restart material. The service and
+// region revisions are server-owned and never accepted.
+func proposedRestart(o obj, key string) (engine.ProposedAction, error) {
+	pa := engine.ProposedAction{Kind: actionkind.ServiceRestart}
+	ro, ok := o[key].(obj)
+	if !ok {
+		return pa, bad("SCHEMA_VIOLATION", "%s must be an object", key)
+	}
+	path := key + "."
+	if err := closed(ro, path, []string{"service", "environment", "region", "window_from", "window_until", "require_other_region_serving"}, nil); err != nil {
+		return pa, err
+	}
+	r := &engine.RestartProposal{}
+	var err error
+	if r.Service, err = ident(ro, "service", path); err != nil {
+		return pa, err
+	}
+	if r.Environment, err = ident(ro, "environment", path); err != nil {
+		return pa, err
+	}
+	if r.Region, err = ident(ro, "region", path); err != nil {
+		return pa, err
+	}
+	for name, dst := range map[string]*string{"window_from": &r.WindowFrom, "window_until": &r.WindowUntil} {
+		s, ok := ro[name].(string)
+		if !ok {
+			return pa, bad("SCHEMA_VIOLATION", "%s%s must be a timestamp", path, name)
+		}
+		if _, terr := contract.ParseTimestamp(s); terr != nil {
+			return pa, bad("INVALID_TIMESTAMP", "%s%s: %v", path, name, terr)
+		}
+		*dst = s
+	}
+	b, ok := ro["require_other_region_serving"].(bool)
+	if !ok {
+		return pa, bad("SCHEMA_VIOLATION", "%srequire_other_region_serving must be a boolean", path)
+	}
+	r.RequireOtherRegionServing = b
+	pa.Restart = r
+	return pa, nil
+}
+
 func proposed(o obj, key string) (engine.ProposedAction, error) {
 	var pa engine.ProposedAction
 	po, ok := o[key].(obj)
@@ -318,10 +445,15 @@ func (h *handlers) createMandate(ctx context.Context, p auth.Principal, r *http.
 	if err != nil {
 		return nil, err
 	}
-	if err := closed(o, "", []string{"actor_ids", "audience", "supplier_ids", "delivery_ids", "currency", "limit_minor", "expires_at"}, nil); err != nil {
+	if err := closed(o, "", []string{"actor_ids", "audience", "supplier_ids", "delivery_ids", "currency", "limit_minor", "expires_at"}, []string{"kind"}); err != nil {
 		return nil, err
 	}
 	var req engine.MandateRequest
+	if _, present := o["kind"]; present {
+		if req.Kind, err = ident(o, "kind", ""); err != nil {
+			return nil, err
+		}
+	}
 	if req.ActorIDs, err = identList(o, "actor_ids"); err != nil {
 		return nil, err
 	}
@@ -376,10 +508,15 @@ func (h *handlers) createInstruction(ctx context.Context, p auth.Principal, r *h
 	if err != nil {
 		return nil, err
 	}
-	if err := closed(o, "", []string{"source_system", "source_record_id", "mandate_id", "proposed_action"}, []string{"client_request_id"}); err != nil {
+	if err := closed(o, "", []string{"source_system", "source_record_id", "mandate_id"}, []string{"proposed_action", "kind", "restart", "material", "client_request_id", "grant_id", "reverses_op_ref"}); err != nil {
 		return nil, err
 	}
 	var req engine.InstructionRequest
+	if _, present := o["reverses_op_ref"]; present {
+		if req.ReversesOpRef, err = ident(o, "reverses_op_ref", ""); err != nil {
+			return nil, err
+		}
+	}
 	if req.SourceSystem, err = ident(o, "source_system", ""); err != nil {
 		return nil, err
 	}
@@ -394,7 +531,12 @@ func (h *handlers) createInstruction(ctx context.Context, p auth.Principal, r *h
 			return nil, err
 		}
 	}
-	if req.Proposed, err = proposed(o, "proposed_action"); err != nil {
+	if _, present := o["grant_id"]; present {
+		if req.GrantID, err = ident(o, "grant_id", ""); err != nil {
+			return nil, err
+		}
+	}
+	if req.Proposed, err = proposedOfKind(o); err != nil {
 		return nil, err
 	}
 	v, created, err := h.e.CreateInstruction(ctx, p, req)
@@ -425,7 +567,7 @@ func (h *handlers) amendInstruction(ctx context.Context, p auth.Principal, r *ht
 	if err != nil {
 		return nil, err
 	}
-	if err := closed(o, "", []string{"amendment_id", "expected_action_revision", "proposed_action"}, nil); err != nil {
+	if err := closed(o, "", []string{"amendment_id", "expected_action_revision"}, []string{"proposed_action", "kind", "restart", "material"}); err != nil {
 		return nil, err
 	}
 	var req engine.AmendmentRequest
@@ -435,7 +577,7 @@ func (h *handlers) amendInstruction(ctx context.Context, p auth.Principal, r *ht
 	if req.ExpectedRevision, err = integer(o, "expected_action_revision", "", 1); err != nil {
 		return nil, err
 	}
-	if req.Proposed, err = proposed(o, "proposed_action"); err != nil {
+	if req.Proposed, err = proposedOfKind(o); err != nil {
 		return nil, err
 	}
 	id := r.PathValue("instruction_id")
@@ -458,7 +600,7 @@ func (h *handlers) evaluate(ctx context.Context, p auth.Principal, r *http.Reque
 	if err != nil {
 		return nil, err
 	}
-	if err := closed(o, "", []string{"instruction_id", "action_revision"}, nil); err != nil {
+	if err := closed(o, "", []string{"instruction_id", "action_revision"}, []string{"session"}); err != nil {
 		return nil, err
 	}
 	id, err := ident(o, "instruction_id", "")
@@ -469,7 +611,25 @@ func (h *handlers) evaluate(ctx context.Context, p auth.Principal, r *http.Reque
 	if err != nil {
 		return nil, err
 	}
-	v, err := h.e.Evaluate(ctx, p, id, rev)
+	// The host session the actor is working in, when it names one. The
+	// engine decides whether that session exists and is the actor's.
+	var session *engine.SessionRef
+	if _, present := o["session"]; present {
+		so, ok := o["session"].(obj)
+		if !ok {
+			return nil, bad("SCHEMA_VIOLATION", "session must be an object")
+		}
+		if err := closed(so, "session.", []string{"connection_id", "session_id"}, nil); err != nil {
+			return nil, err
+		}
+		c, cok := so["connection_id"].(string)
+		s, sok := so["session_id"].(string)
+		if !cok || !sok {
+			return nil, bad("SCHEMA_VIOLATION", "session.connection_id and session.session_id must be strings")
+		}
+		session = &engine.SessionRef{ConnectionID: c, SessionID: s}
+	}
+	v, err := h.e.EvaluateIn(ctx, p, id, rev, session)
 	if err != nil {
 		return nil, err
 	}

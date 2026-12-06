@@ -75,6 +75,47 @@ R1 (dispatch to a real destination, repairs and recovery):
 | `resumeWrites()` | `POST /v1/recovery/resume` | 200 (`passed` false when the gate fails) |
 | `recordApproval(instructionId, body)` | `POST /v1/instructions/{instruction_id}/approvals` | 201 (one decision per call; T17–T19) |
 
+Module 1 read projections for Module 2 (engineering build §5A). Read-only; advertised actions and commands are a convenience and every mutation endpoint rechecks eligibility:
+
+| Method | Endpoint | Success |
+|---|---|---|
+| `reviewInstruction(instructionId)` | `GET /v1/instructions/{instruction_id}/review` | 200 (entitled approver, mandate owner, entitled issuer or assigned actor; observers 403) |
+| `getDispatchDetail(opRef)` | `GET /v1/dispatches/{op_ref}/detail` | 200 (observer or operator; missing evidence is listed in `omitted_evidence`) |
+| `listDispatches(query?)` | `GET /v1/dispatches?execution=&limit=&cursor=` | 200 (newest first; pass `next_cursor` back with the same filter) |
+
+Module 1 policy and assessments (engineering build §5B). The route is the deployment's destination audience; the producer is the `ASSESSOR` principal kind only:
+
+| Method | Endpoint | Success |
+|---|---|---|
+| `publishPolicy(body)` | `POST /v1/policies` | 201 published, 200 repeat of the active publication (409 `REVISION_STALE` on a stale `expected_revision`) |
+| `getPolicy(routeId)` | `GET /v1/policies/{route_id}` | 200 (owner, operator, observer or assessor; 404 when none is active) |
+| `submitAssessment(body)` | `POST /v1/assessments` | 201 recorded, 200 same content (409 `ASSESSMENT_CONFLICT` for the same ID with other content) |
+| `getAssessment(assessmentId)` | `GET /v1/assessments/{assessment_id}` | 200 (owner, operator, observer or assessor; a SHADOW finding is readable and never applied; 404 for another tenant's or an unknown ID) |
+
+Module 1 delegated grants (engineering build §5C). The mandate stays the financial owner; a grant only narrows:
+
+| Method | Endpoint | Success |
+|---|---|---|
+| `createGrant(mandateId, body)` | `POST /v1/mandates/{mandate_id}/grants` | 201 created, 200 same request (422 `GRANT_SCOPE_EXCEEDS_PARENT` when it would widen; 409 `GRANT_REQUEST_CONFLICT` or `REVISION_STALE`) |
+| `getGrant(grantId)` | `GET /v1/grants/{grant_id}` | 200 (owner, operator or observer: lineage root first and the effective scope) |
+| `revokeGrant(grantId)` | `POST /v1/grants/{grant_id}/revoke` | 200 (repeatable; revokes every descendant, releases unused reservations, lists in-flight work) |
+
+An instruction placed under a grant names it with `grant_id` on `createInstruction`; evaluation and admission deny `CEILING_EXCEEDED` above the lineage's per-operation ceiling and `AUTHORITY_REVOKED` once any ancestor is revoked.
+
+Module 1 typed resource pools (engineering build §5D). The mandate buckets stay the monetary source; a pool is a further finite dimension that bound mandates or grant subtrees share:
+
+| Method | Endpoint | Success |
+|---|---|---|
+| `createPool(body)` | `POST /v1/pools` | 201 created, 200 same definition (409 `POOL_REQUEST_CONFLICT` for another definition under the same id) |
+| `getPool(poolId)` | `GET /v1/pools/{pool_id}` | 200 (owner, operator or observer: held, consumed and available in the pool's unit) |
+| `adjustPool(poolId, body)` | `POST /v1/pools/{pool_id}/adjustments` | 201 applied, 200 same adjustment (409 `CAPACITY_BELOW_EXPOSURE` for a decrease below exposure, `REVISION_STALE` for a stale expected revision) |
+
+CAPACITY pools (INR) are held at issuance, consumed on the settled effect and released only on proven no effect or a pre-admission release; SLOTS pools hold one slot until a proven end; WINDOW pools count admissions and never refund. A pool that cannot admit is `CAPACITY_EXHAUSTED` (a DENY reason at evaluation, 403 at admission).
+
+Module 1 action kinds (engineering build §5E): `listActionKinds()` → `GET /v1/action-kinds` lists every registered kind (today `purchase_order.issue`, qualified, and `service.restart`, a worked design with no qualified connector) with its material-field catalogue, capability profile, resource policy and this deployment's qualification. A kind named in a request never adds a route.
+
+An approval that satisfies a policy review obligation sends the `review_token` from the review view's `policy` section with `recordApproval`; a bare approval is recorded but never satisfies the obligation, and evaluation then denies `APPROVAL_REQUIRED`. A policy denial is `POLICY_DENIED` (a DENY reason at evaluation, 403 at admission) with the typed reasons in the message.
+
 Every method returns `ApiResponse<T>`: `{ status, created, requestId, attempts, data }`.
 `created` is true exactly for HTTP 201.
 

@@ -1,5 +1,5 @@
 import type { ApiResponse, EvaluateApiResponse } from './client.ts';
-import type { Denied, EvaluateResponse, ExecutionStatus, Line, PermitIssued } from './types.ts';
+import type { ActionPayload, Denied, EvaluateResponse, ExecutionStatus, Line, PermitIssued, PurchaseActionPayload, RestartActionPayload, DeployActionPayload } from './types.ts';
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER; // 2^53-1, the API's integer bound
 
@@ -57,4 +57,19 @@ export function formatINR(paise: number): string {
   const head = rupees.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
   const grouped = head ? `${head},${last3}` : last3;
   return `${neg ? '-' : ''}INR ${grouped}${rest === 0n ? '' : '.' + rest.toString().padStart(2, '0')}`;
+}
+
+/** Narrows an action of any kind to the purchase action (the default kind). */
+export function isPurchaseAction(a: ActionPayload): a is PurchaseActionPayload {
+  return (a as { kind?: string }).kind === undefined || (a as { kind?: string }).kind === 'purchase_order.issue';
+}
+
+/** Narrows an action of any kind to a service.restart action. */
+export function isRestartAction(a: ActionPayload): a is RestartActionPayload {
+  return (a as { kind?: string }).kind === 'service.restart';
+}
+
+/** Narrows an action of any kind to a software.deploy action. */
+export function isDeployAction(a: ActionPayload): a is DeployActionPayload {
+  return (a as { kind?: string }).kind === 'software.deploy';
 }

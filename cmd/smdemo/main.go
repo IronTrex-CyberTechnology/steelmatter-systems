@@ -159,12 +159,20 @@ func setup(ctx context.Context, pool *pgxpool.Pool, tokensPath string) error {
 func reset(ctx context.Context, pool *pgxpool.Pool) error {
 	// R1 tables (dispatches, R1 evidence, approvals, worker backoff) refer to
 	// the R0 rows, so they are truncated in the same statement
-	// (NEW-P6-SDET-01). Trusted configuration (principals, entitlements,
-	// approval policies) is kept.
+	// (NEW-P6-SDET-01), as do the Module 1 decision, binding and assessment
+	// rows. Trusted configuration (principals, entitlements, approval
+	// policies, published policy revisions) is kept. CASCADE also clears
+	// scenario rows of later additions that refer to these tables (for
+	// example sub-permits issued under a mandate), without naming tables a
+	// given build may not have.
 	_, err := pool.Exec(ctx, `TRUNCATE target.payment_requests, target.invoice_references, steelmatter.observations, steelmatter.operations, steelmatter.obligations, steelmatter.outbox,
 		steelmatter.event_receipts, steelmatter.amendments, steelmatter.issuances, steelmatter.action_revisions, steelmatter.instructions,
 		steelmatter.workflow_assignments, steelmatter.mandates, target.purchase_order_lines, target.purchase_orders,
-		steelmatter.r1_observations, steelmatter.r1_executions, steelmatter.dispatches, steelmatter.approvals, steelmatter.worker_backoff;
+		steelmatter.r1_observations, steelmatter.r1_executions, steelmatter.dispatches, steelmatter.approvals, steelmatter.worker_backoff,
+		steelmatter.admission_decisions, steelmatter.approval_bindings, steelmatter.policy_decisions, steelmatter.action_assessments,
+		steelmatter.operation_grants, steelmatter.grant_revisions, steelmatter.grants,
+		steelmatter.resource_allocations, steelmatter.resource_events, steelmatter.resource_adjustments, steelmatter.pool_bindings, steelmatter.resource_pools,
+		steelmatter.evidence_controls CASCADE;
 		UPDATE target.suppliers SET revision = 1, status = 'ACTIVE'`)
 	if err == nil {
 		fmt.Println("demo state reset to the synthetic starting point")

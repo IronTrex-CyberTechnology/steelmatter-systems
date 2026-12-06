@@ -25,7 +25,36 @@ const (
 	RepairEvidence  = "REPAIR_EVIDENCE"
 	RepairReviewed  = "REPAIR_REVIEWED"
 	RepairConfirmed = "REPAIR_CONFIRMED"
+	// Qualification Envelope witness (Module 3 Gate 0): the published head of
+	// a route and each revocation, kept outside the primary's restore.
+	QualificationHead       = "QUALIFICATION_HEAD"
+	QualificationRevocation = "QUALIFICATION_REVOCATION"
 )
+
+// QualificationHeadRecord witnesses one publication of a route's envelope.
+type QualificationHeadRecord struct {
+	Tenant        string `json:"tenant_id"`
+	RouteID       string `json:"route_id"`
+	Generation    int64  `json:"generation"`
+	PayloadSHA256 string `json:"payload_sha256"`
+	PublishedBy   string `json:"published_by"`
+}
+
+// QualificationRevocationRecord witnesses one revocation.
+type QualificationRevocationRecord struct {
+	Tenant    string `json:"tenant_id"`
+	Kind      string `json:"kind"`
+	Value     string `json:"value"`
+	Reason    string `json:"reason"`
+	RevokedBy string `json:"revoked_by"`
+}
+
+// QualificationHeadRef and QualificationRevocationsRef are the op_ref keys
+// the witness records are filed under.
+func QualificationHeadRef(route string) string { return "qualification:" + route }
+
+// QualificationRevocationsRef is the key of a tenant's revocation records.
+const QualificationRevocationsRef = "qualification-revocations"
 
 // Destination record types.
 const (
@@ -96,6 +125,9 @@ type IntentRecord struct {
 	SupplierRef      string `json:"supplier_ref"`
 	SupplierRevision int64  `json:"supplier_revision"`
 	DeliveryRef      string `json:"delivery_ref"`
+	// Kind is the action kind (Module 1 §5E); absent for a purchase and for
+	// intents written before other kinds existed.
+	Kind string `json:"kind,omitempty"`
 	// The instruction's trusted source key, issuer and creation digest
 	// (R1-DEF-05). With them, recovery can rebuild an instruction that an
 	// engine restore lost. Empty in intents written before they were added.
@@ -103,6 +135,26 @@ type IntentRecord struct {
 	SourceRecordID  string `json:"source_record_id,omitempty"`
 	IssuerPrincipal string `json:"issuer_principal,omitempty"`
 	CreationDigest  string `json:"creation_request_digest,omitempty"`
+	// PolicyBinding is the versioned policy decision the operation was
+	// admitted under (engine.PolicyBindingRecord, Module 1 §5B). Absent for
+	// routes without an active policy and for intents written before it.
+	PolicyBinding json.RawMessage `json:"policy_binding,omitempty"`
+	// Resources records exactly which delegation and pool definitions were
+	// used. An empty snapshot is explicit evidence of an unpooled action.
+	Resources *ResourceSnapshot `json:"resources,omitempty"`
+	// The Qualification Envelope generation and payload the admission was
+	// decided under (Module 3 Gate 0), so an operation rebuilt after a
+	// restore keeps its binding. Absent on a route without the envelope gate
+	// and in intents written before it.
+	QualificationGeneration    int64  `json:"qualification_generation,omitempty"`
+	QualificationPayloadSHA256 string `json:"qualification_payload_sha256,omitempty"`
+}
+
+type ResourceSnapshot struct {
+	GrantID     string            `json:"grant_id,omitempty"`
+	ChainDigest string            `json:"chain_digest,omitempty"`
+	Pools       map[string]string `json:"pools,omitempty"`      // pool ID to immutable definition digest
+	CountedAt   *time.Time        `json:"counted_at,omitempty"` // original rolling-window admission time
 }
 
 // OutcomeRecord is the OUTCOME payload: the destination result and the
@@ -121,6 +173,17 @@ type OutcomeRecord struct {
 	PriorCreate      *bool  `json:"prior_create"`
 	CreateDone       bool   `json:"create_done,omitempty"`
 	RepairID         string `json:"repair_id,omitempty"`
+	// Final-charge settlement (Gate 0, G0-4), present on a settling outcome
+	// written since migration 0047: the exposure that was held, what was
+	// committed and what was returned, in minor units of Unit.
+	// CommittedMinor + ReleasedMinor = ExposureMinor. Absent on an older
+	// record, which settled its whole ceiling.
+	ExposureMinor  *int64 `json:"exposure_minor,omitempty"`
+	CommittedMinor *int64 `json:"committed_minor,omitempty"`
+	ReleasedMinor  *int64 `json:"released_minor,omitempty"`
+	Unit           string `json:"unit,omitempty"`
+	// FinalityProof names the destination record the charge was read from.
+	FinalityProof string `json:"finality_proof,omitempty"`
 }
 
 // Querier lets an append run on the pool or inside an anchor transaction.

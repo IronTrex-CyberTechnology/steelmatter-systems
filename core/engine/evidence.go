@@ -20,6 +20,25 @@ type EvidenceRecords struct {
 	PermitJWS      string `json:"permit_jws,omitempty"`
 	ExecutionJWS   string `json:"execution_jws,omitempty"`
 	ObservationJWS string `json:"observation_jws,omitempty"`
+	ControlJWS     string `json:"control_jws,omitempty"`
+	// FlightJWS is the flight record (SM-FLIGHT+JWS), present only when the
+	// deployment records one.
+	FlightJWS string `json:"flight_jws,omitempty"`
+}
+
+// FlightExport carries the unsigned materials of a flight record beside it.
+// The signed record holds each material's digest; a material that was
+// withheld is listed in Omitted and cannot be recomputed by a reviewer.
+type FlightExport struct {
+	Materials map[string]json.RawMessage `json:"materials"`
+	Omitted   []FlightOmission           `json:"omitted"`
+}
+
+// FlightOmission names one withheld material.
+type FlightOmission struct {
+	Seq    int64  `json:"seq"`
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
 }
 
 // EvidenceLinks are the service's linkage claims; verifiers recompute them
@@ -30,6 +49,8 @@ type EvidenceLinks struct {
 	MandateDigest   string `json:"mandate_digest,omitempty"`
 	PermitDigest    string `json:"permit_digest,omitempty"`
 	ExecutionDigest string `json:"execution_digest,omitempty"`
+	ControlDigest   string `json:"control_digest,omitempty"`
+	FlightDigest    string `json:"flight_digest,omitempty"`
 	ObligationID    string `json:"obligation_id,omitempty"`
 }
 
@@ -42,7 +63,17 @@ type EvidenceBundle struct {
 	Action      json.RawMessage `json:"action"`
 	Links       EvidenceLinks   `json:"links"`
 	Incomplete  []string        `json:"incomplete"`
+	// Flight holds the flight record's materials; absent when the
+	// deployment records no flight record for the operation.
+	Flight *FlightExport `json:"flight,omitempty"`
 }
+
+// Hooks a build sets to record and export flight records. With none set
+// the evidence worker and the bundle are exactly as they were.
+var (
+	flightWorker func(ctx context.Context, e *Engine) error
+	flightExport func(ctx context.Context, e *Engine, tenant, operationID string, b *EvidenceBundle) error
+)
 
 // ReconcileResult is returned by reconcile.
 type ReconcileResult struct {
@@ -136,7 +167,12 @@ func (e *Engine) SignExecution(ctx context.Context, tenant, operationID string) 
 // signed (SEC-DEF-002). Without a current execution key nothing is
 // attempted. Returns the number signed.
 func (e *Engine) SignPendingExecutions(ctx context.Context) (int, error) {
-	buildErr := e.buildPendingR1Evidence(ctx)
+	buildErr := errors.Join(e.buildPendingR1Evidence(ctx), e.buildPendingControls(ctx))
+	_, ctlErr := e.signPendingControls(ctx)
+	buildErr = errors.Join(buildErr, ctlErr)
+	if flightWorker != nil {
+		buildErr = errors.Join(buildErr, flightWorker(ctx, e))
+	}
 	ops, err := e.listOps(ctx, `SELECT o.tenant_id, o.operation_id FROM steelmatter.evidence_operations o
 		WHERE o.execution_jws IS NULL AND `+notBackedOff(workerEvidence, "o.tenant_id", "o.operation_id")+`
 		ORDER BY o.committed_at LIMIT 100`)
@@ -306,6 +342,15 @@ func (e *Engine) observe(ctx context.Context, tenant, operationID string, firstO
 		if err := e.flagChangedFromReadback(ctx, tenant, operationID); err != nil {
 			return nil, err
 		}
+		// M1-T15: every destination row the readback reported is preserved
+		// with the conflict, never reduced to one.
+		if len(r.Rows) > 1 {
+			conflict, _ := json.Marshal(ConflictFacts{Reason: ConflictReasonDuplicateRows, Rows: r.Rows})
+			if _, err := e.Pool.Exec(ctx, `UPDATE steelmatter.dispatches SET conflict_facts = $3::jsonb WHERE tenant_id = $1 AND op_ref = $2`,
+				tenant, operationID, conflict); err != nil {
+				return nil, classify(err)
+			}
+		}
 	}
 	return r, nil
 }
@@ -367,25 +412,27 @@ func (e *Engine) Evidence(ctx context.Context, p auth.Principal, operationID str
 // storedEvidence holds what the service recorded, against which the signed
 // records are checked.
 type storedEvidence struct {
-	operationID, mandateDigest, actionDigest  string
-	permitDigest, executionDigest, obligation *string
-	actionCanonical                           []byte
+	operationID, mandateDigest, actionDigest                 string
+	permitDigest, executionDigest, obligation, controlDigest *string
+	actionCanonical                                          []byte
 }
 
 func (e *Engine) loadEvidence(ctx context.Context, tenant, operationID, instructionID string) (*EvidenceBundle, error) {
 	b := &EvidenceBundle{OperationID: operationID, Incomplete: []string{}}
 	b.Links.InstructionID = instructionID
 	st := storedEvidence{operationID: operationID}
-	var mandateJWS, permitJWS, execJWS, obsJWS *string
+	var mandateJWS, permitJWS, execJWS, obsJWS, ctlJWS *string
 	err := e.Pool.QueryRow(ctx, `SELECT m.mandate_jws, m.mandate_digest, i.permit_jws, i.permit_digest, a.action_canonical, a.action_digest,
 		o.execution_jws, o.execution_digest, o.obligation_id,
-		(SELECT observation_jws FROM steelmatter.evidence_observations b WHERE b.tenant_id = i.tenant_id AND b.operation_id = i.operation_id ORDER BY recorded_at DESC LIMIT 1)
+		(SELECT observation_jws FROM steelmatter.evidence_observations b WHERE b.tenant_id = i.tenant_id AND b.operation_id = i.operation_id ORDER BY recorded_at DESC LIMIT 1),
+		c.control_jws, c.control_digest
 		FROM steelmatter.issuances i
 		JOIN steelmatter.mandates m ON m.tenant_id = i.tenant_id AND m.mandate_id = i.mandate_id
 		JOIN steelmatter.action_revisions a ON a.tenant_id = i.tenant_id AND a.instruction_id = i.instruction_id AND a.action_revision = i.action_revision
 		LEFT JOIN steelmatter.evidence_operations o ON o.tenant_id = i.tenant_id AND o.operation_id = i.operation_id
+		LEFT JOIN steelmatter.evidence_controls c ON c.tenant_id = i.tenant_id AND c.operation_id = i.operation_id
 		WHERE i.tenant_id = $1 AND i.operation_id = $2`, tenant, operationID).
-		Scan(&mandateJWS, &st.mandateDigest, &permitJWS, &st.permitDigest, &st.actionCanonical, &st.actionDigest, &execJWS, &st.executionDigest, &st.obligation, &obsJWS)
+		Scan(&mandateJWS, &st.mandateDigest, &permitJWS, &st.permitDigest, &st.actionCanonical, &st.actionDigest, &execJWS, &st.executionDigest, &st.obligation, &obsJWS, &ctlJWS, &st.controlDigest)
 	if err != nil {
 		return nil, unavailable(err)
 	}
@@ -402,6 +449,10 @@ func (e *Engine) loadEvidence(ctx context.Context, tenant, operationID, instruct
 	set(&b.Records.PermitJWS, permitJWS, "permit_jws")
 	set(&b.Records.ExecutionJWS, execJWS, "execution_jws")
 	set(&b.Records.ObservationJWS, obsJWS, "observation_jws")
+	set(&b.Records.ControlJWS, ctlJWS, "control_jws")
+	if ctlJWS != nil && st.controlDigest != nil {
+		b.Links.ControlDigest = *st.controlDigest
+	}
 	if permitJWS != nil && st.permitDigest != nil {
 		b.Links.PermitDigest = *st.permitDigest
 	}
@@ -412,6 +463,11 @@ func (e *Engine) loadEvidence(ctx context.Context, tenant, operationID, instruct
 		b.Links.ObligationID = *st.obligation
 	}
 	b.Evidence = e.evidenceStatus(b.Records, st)
+	if flightExport != nil {
+		if err := flightExport(ctx, e, tenant, operationID, b); err != nil {
+			return nil, unavailable(err)
+		}
+	}
 	return b, nil
 }
 
@@ -431,17 +487,19 @@ func (e *Engine) evidenceStatus(r EvidenceRecords, st storedEvidence) string {
 	pv, ok2 := verify(r.PermitJWS, contract.KindPermit)
 	ev, ok3 := verify(r.ExecutionJWS, contract.KindExecution)
 	ov, ok4 := verify(r.ObservationJWS, contract.KindObservation)
-	if !ok1 || !ok2 || !ok3 || !ok4 {
+	cv, ok5 := verify(r.ControlJWS, contract.KindControl)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
 		return "INVALID"
 	}
 	// A record whose own time is at or after its key's retirement is not
 	// trustworthy historical evidence.
-	for _, v := range []*contract.Verified{mv, pv, ev, ov} {
+	for _, v := range []*contract.Verified{mv, pv, ev, ov, cv} {
 		if v != nil && !signedWithinValidity(v) {
 			return "INVALID"
 		}
 	}
-	actionDigest := contract.Digest(contract.KindAction, st.actionCanonical)
+	// The action's digest is recomputed in its own kind's domain (Module 1 §5E).
+	actionDigest := contract.Digest(digestKindOf(kindOf(st.actionCanonical)), st.actionCanonical)
 	deref := func(p *string) string {
 		if p == nil {
 			return ""
@@ -450,7 +508,7 @@ func (e *Engine) evidenceStatus(r EvidenceRecords, st storedEvidence) string {
 	}
 	consistent := actionDigest == st.actionDigest
 	if mv != nil {
-		consistent = consistent && mv.Digest == st.mandateDigest
+		consistent = consistent && mv.Digest == st.mandateDigest && mv.Value.(*contract.Mandate).Operation == kindOf(st.actionCanonical)
 	}
 	if pv != nil {
 		pp := pv.Value.(*contract.Permit)
@@ -466,6 +524,20 @@ func (e *Engine) evidenceStatus(r EvidenceRecords, st storedEvidence) string {
 		op := ov.Value.(*contract.Observation)
 		consistent = consistent && op.OperationID == st.operationID && op.ExpectedActionDigest == actionDigest &&
 			op.ExecutionDigest == deref(st.executionDigest)
+	}
+	if cv != nil {
+		// The control record (Module 1 §5F) binds the controls to the
+		// exact action, the permit and the established outcome: every
+		// digest it carries must be the one the service stored and the
+		// other records carry.
+		cp := cv.Value.(*contract.Control)
+		consistent = consistent && cv.Digest == deref(st.controlDigest) && cp.OperationID == st.operationID &&
+			cp.ActionDigest == actionDigest && cp.PermitDigest == deref(st.permitDigest) && cp.ExecutionDigest == deref(st.executionDigest) &&
+			(pv == nil || cp.PermitDigest == pv.Digest) && (ev == nil || cp.ExecutionDigest == ev.Digest)
+		if ev != nil {
+			ep := ev.Value.(*contract.Execution)
+			consistent = consistent && cp.Outcome.TargetOrderID == ep.TargetOrderID && cp.Outcome.CommittedAt == ep.CommittedAt
+		}
 	}
 	if ev != nil && ov != nil && ev.Value.(*contract.Execution).SchemaVersion == contract.ExternalEvidenceVersion {
 		ex, ob := ev.Value.(*contract.Execution), ov.Value.(*contract.Observation)
@@ -517,6 +589,8 @@ func signedWithinValidity(v *contract.Verified) bool {
 		at = p.CommittedAt
 	case *contract.Observation:
 		at = p.ObservedAt
+	case *contract.Control:
+		at = p.RecordedAt
 	}
 	t, err := contract.ParseTimestamp(at)
 	return err == nil && t.Before(*v.SignedKey.NotAfter)

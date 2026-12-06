@@ -3,6 +3,11 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+case "$#" in
+  0) published="" ;;
+  1) published="$(cd "$1" && pwd)" ;;
+  *) echo "usage: scripts/check-export [published-source-checkout]" >&2; exit 2 ;;
+esac
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 python3 - "$work" <<'PYTHON'
@@ -26,3 +31,10 @@ PYTHON
 cd "$work"
 go build -buildvcs=false ./...
 go test -buildvcs=false ./...
+
+if [[ -n "$published" ]]; then
+  : "${STEELMATTER_TEST_ADMIN_URL:?set the disposable PostgreSQL test admin URL}"
+  go test -buildvcs=false -tags integration,failpoints -count=1 -run '^TestR1ApprovalConfigOrdering$' -v ./tests/integration | tee "$work/ordering.log"
+  grep -q '^--- PASS: TestR1ApprovalConfigOrdering ' "$work/ordering.log"
+  "$ROOT/scripts/test-public-export-upgrade" "$published"
+fi

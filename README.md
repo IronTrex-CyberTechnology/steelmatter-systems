@@ -49,7 +49,7 @@ The service is written in Go ([ADR-001](docs/adr/ADR-001-go-service.md)). Start 
 - **SDK:** `packages/sdk` is a typed client for the R0 and R1 HTTP APIs, with timeouts and contract-aware retries; see [packages/sdk/README.md](packages/sdk/README.md). 
 - **MCP adapter:** `adapters/mcp` is a thin stdio MCP server forwarding authenticated calls through the SDK; the service enforces assigned-actor execution and ADR-002 read access; see [adapters/mcp/README.md](adapters/mcp/README.md).
 - **Evidence replay:** replay a recorded execution trace and verify its signed evidence in your browser; see [demo/README.md](demo/README.md).
-- **Acceptance reporting:** the active `r1-engine` gate is defined in [ci/required.json](ci/required.json). It requires 527 test identities across seven phases. The separate real-Odoo gate runs external execution and recovery scenarios. Required identities, executed assertions and independent QA cases are different counts; report them separately.
+- **Acceptance reporting:** the active `r1-engine` gate is defined in [ci/required.json](ci/required.json). It requires 534 test identities across seven phases, including the five `service.restart` destination tests. The separate real-Odoo gate runs external execution and recovery scenarios. Required identities, executed assertions and independent QA cases are different counts; report them separately.
 - **Distribution:** Apache-2.0 source. The TypeScript SDK, verifier and MCP adapter ship as source for local workspace builds. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the supported scope.
 
 ## Requirements
@@ -67,6 +67,16 @@ scripts/ci                              # all test phases, aggregate gate and ac
 ```
 No local PostgreSQL? With Docker running, `scripts/dev-postgres` starts the pinned image and prints the URL to export.
 
+### Connect your own service (developer preview)
+[docs/service-restart-quickstart.md](docs/service-restart-quickstart.md) connects a service you control through the `service.restart` action kind: no Odoo, no purchase-order fields and no changes under `core/`.
+```bash
+export STEELMATTER_ADMIN_URL='postgres://USER@localhost:5432/postgres?sslmode=disable'
+(cd packages/verifier && npm ci --ignore-scripts)
+scripts/restart-quickstart                                                                         # the bundled hello-service
+SMRESTART_SERVICES_DIR=~/my-services RESTART_SERVICE=billing-worker scripts/restart-quickstart     # an executable of your own
+```
+It shows that a changed target restarts nothing, that a restart whose reply is lost happens exactly once (counted from the service's own start log), that an operation whose outcome cannot be read stays unresolved with its capacity held, and it audits the signed evidence offline with `steelmatter-verify audit`.
+
 The admin URL needs `CREATEDB` and `CREATEROLE`. Each integration test creates its own database (`sm_test_<random>`) plus executor and observer login roles, then drops them. Set `STEELMATTER_TEST_KEEP_DB=1` to keep the database for inspection.
 
 ## Commands
@@ -83,6 +93,8 @@ The admin URL needs `CREATEDB` and `CREATEROLE`. Each integration test creates i
 | `scripts/ci` | All phases required by the active stage, then the aggregate gate → `.out/results.json` |
 | `node packages/verifier/src/cli.ts verify --trust T --bundle B` | Verify an evidence bundle offline (see [docs/evidence.md](docs/evidence.md)) |
 | `scripts/demo` | One-command demonstration from a clean state |
+| `scripts/restart-quickstart` | Service-restart quickstart from a clean state: your own disposable service, a changed target, a lost reply and the offline audit → `.out/restart-quickstart.json` |
+| `node packages/verifier/src/cli.ts audit --trust T --bundle B` | Audit a completed operation offline: exit 0 only for trusted, linked, chronologically consistent evidence with a matching observation |
 | `go run ./cmd/smdemo setup\|run\|reset` | Demo client against a running service |
 | `go run ./cmd/smci report` | Stage checkpoint report (default `sprint-day4`) |
 | `scripts/package` | Build `steelmatter` and `smkeys` into `dist/` with SHA-256 sums |
@@ -105,7 +117,8 @@ The gate fails when a required phase is missing, any test fails, is skipped or d
 
 ## Layout
 ```
-cmd/                 steelmatter (service), smkeys (synthetic keys), smci (CI gate), smvectors (golden vectors)
+cmd/                 steelmatter (service), smkeys (synthetic keys), smci (CI gate), smvectors (golden vectors),
+                     smrestartd (disposable restart destination), smrestartdemo (restart quickstart client), smlossproxy (lost-reply proxy)
 core/                engine packages: contract (parser, payloads, canonical, JWS), db (roles, migrations),
                      dbtest (harness), keys (trust store), httpapi (error catalogue), server
 api/                 openapi.yaml (closed OpenAPI 3.1) and its consistency tests
@@ -113,6 +126,8 @@ schemas/             the five payload JSON Schemas (packet, unchanged)
 packages/verifier/   standalone TypeScript verifier (@irontrex/steelmatter-verifier, private)
 packages/sdk/        typed TypeScript API client (@irontrex/steelmatter-sdk, private); see its README
 adapters/mcp/        thin MCP adapter for an actor agent over stdio (@irontrex/steelmatter-mcp, private)
+destinations/        odoo (R1 sandbox and module), restart (disposable restart destination)
+examples/            procurement (R0 reference client), service-restart (worker launcher and example service)
 fixtures/            packet examples and golden vectors
 prototypes/locking/  I02 locking prototype (PROTOTYPE, not product)
 tests/conformance/   cross-language conformance suite

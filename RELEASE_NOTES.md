@@ -6,6 +6,10 @@ R1 is the first public implementation of Steelmatter’s action safety runtime. 
 
 The next planned publication is the open-source core of Module 1. IronTrex offers customer-specific integration, staging qualification, managed deployment and support separately. The checks below apply to the published R1 build.
 
+## Service-restart developer preview
+
+This build adds a second action kind, `service.restart`, with a disposable restart destination (`cmd/smrestartd`), its connector (`STEELMATTER_CONNECTOR=restart`) and a quickstart that connects a service you control: [docs/service-restart-quickstart.md](docs/service-restart-quickstart.md). It is a developer preview on synthetic keys and local processes. The version 1 signed mandate still names the service and its regions in `supplier_ids` and `delivery_ids`; the quickstart lists this and the other limits. A database created by an earlier public build upgrades in place (`scripts/test-upgrade`).
+
 ## R1 deployment
 
 The R1 sandbox runs on isolated infrastructure with synthetic data. For production integration, deployment architecture and support options, contact [IronTrex Commercial](https://www.irontrex.com/contact).

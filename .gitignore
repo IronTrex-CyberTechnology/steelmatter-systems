@@ -77,3 +77,9 @@ node_modules/
 packages/sdk/dist/
 adapters/mcp/dist/
 demo/dist/
+/steelmatter
+/smdeployd
+
+# Docker evaluation kit: journey reports and exported evidence
+/deploy/compose/out/
+/deploy/compose/out-*/

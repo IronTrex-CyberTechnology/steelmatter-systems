@@ -49,6 +49,19 @@ func (e *Engine) Admit(ctx context.Context, p auth.Principal, actionJSON []byte,
 	if err != nil {
 		return nil, err
 	}
+	if a.action == nil {
+		// The synthetic adapter purchases only; another kind is executed by
+		// its qualified connector through dispatch (Module 1 §5E).
+		return nil, fault("ADAPTER_UNSUPPORTED", "the synthetic adapter has no %s path; dispatch the operation to its destination", a.material.Kind)
+	}
+	if err := e.requireRouteOpen(ctx); err != nil {
+		return nil, err
+	}
+	if admitGate != nil {
+		if err := admitGate(ctx, e, p, a); err != nil {
+			return nil, err
+		}
+	}
 	permit, verified, action, actionDigest := a.permit, a.verified, a.action, a.actionDigest
 
 	var res *OperationResult
@@ -117,13 +130,14 @@ func (e *Engine) Admit(ctx context.Context, p auth.Principal, actionJSON []byte,
 		})
 		// Consume the permit only while it is still unexpired at write time;
 		// zero rows means expiry passed during the transaction.
-		tag, err := tx.Exec(ctx, `UPDATE steelmatter.issuances SET status = 'CONSUMED', consumed_at = clock_timestamp()
-			WHERE tenant_id = $1 AND permit_id = $2 AND status = 'ACTIVE' AND clock_timestamp() < expires_at`, p.Tenant, permit.PermitID)
-		if err != nil {
+		if err := a.consume(ctx, tx); err != nil {
 			return err
 		}
-		if tag.RowsAffected() != 1 {
-			return fault("PERMIT_EXPIRED", "permit expired during admission")
+		if err := recordAdmissionDecision(ctx, tx, p.Tenant, permit.OperationID, a.decision); err != nil {
+			return err
+		}
+		if err := e.settlePoolHolds(ctx, tx, p.Tenant, permit.OperationID, DispatchCommitted, p.ID); err != nil {
+			return err
 		}
 		for _, s := range []struct {
 			sql  string
@@ -163,6 +177,9 @@ func (e *Engine) Admit(ctx context.Context, p auth.Principal, actionJSON []byte,
 		}
 		// Best effort; the evidence worker signs anything left pending.
 		_ = e.SignExecution(ctx, p.Tenant, res.OperationID)
+		if err := e.buildControl(ctx, p.Tenant, res.OperationID); err == nil {
+			_ = e.SignControl(ctx, p.Tenant, res.OperationID)
+		}
 	}
 	return res, nil
 }

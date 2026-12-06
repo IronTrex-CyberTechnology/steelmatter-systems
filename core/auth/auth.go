@@ -22,6 +22,13 @@ const (
 	Actor    = "ACTOR"
 	Observer = "OBSERVER"
 	Operator = "OPERATOR"
+	// Assessor is the risk service's own identity (Module 4): it may submit
+	// assessments and read the subject it assesses, nothing else.
+	Assessor = "ASSESSOR"
+	// Host is a registered agent host or collector (Module 1 host and
+	// session context): it may attest the session events of its own
+	// connection and ask whether a call in one of its sessions may proceed.
+	Host = "HOST"
 )
 
 // Principal is an authenticated caller.

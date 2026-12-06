@@ -6,6 +6,12 @@ import type {
   OperationResult, OperationStatus, PermitIssued, ReconcileResult, RevokeResponse, SimulationResult,
   AdoptConflictRequest, AnchorRepairRequest, AnchorRepairResult, ConflictResolution, ApprovalRequest, ApprovalResult, DispatchResult, FindingRequest, FindingResult, GateReport, ReconcileReport,
   RepairRequest, RepairResult, RestoreReport, ReviewRequest, WriteState,
+  DispatchDetail, DispatchList, DispatchListQuery, ReviewView,
+  AssessmentReceipt, AssessmentSubmission, AssessmentView, PolicyPublishRequest, PolicyVersion,
+  GrantCreateRequest, GrantLineage, GrantRevokeResponse, GrantView,
+  PoolAdjustmentRequest, PoolCreateRequest, PoolView,
+  ActionKinds, QualificationEnvelopeStatus, QualificationPublicationRequest, QualificationPublication,
+  QualificationRevocationRequest, QualificationRevocation, QualificationObservationRequest, QualificationObservation,
 } from './types.ts';
 
 export interface RetryOptions {
@@ -95,6 +101,9 @@ const E_READ_INSTRUCTION = [401, 403, 404, 429, 500, 503] as const; // getInstru
 const E_READ_STATE = [401, 403, 429, 500, 503] as const; // getWriteState
 const E_RECOVERY_CHECK = [400, 401, 403, 429, 500, 503] as const; // checkRestore
 const E_RECOVERY = [400, 401, 403, 429, 500, 503] as const; // reconcileRestore, resumeWrites
+const E_READ_LIST = [400, 401, 403, 429, 500, 503] as const; // listDispatches
+const E_ENVELOPE_PUBLICATION = [400, 401, 403, 409, 429, 500, 503] as const;
+const E_PUBLISH_POLICY = [400, 401, 403, 409, 422, 429, 500, 503] as const; // publishPolicy
 
 const DEFAULT_RETRY: RetryOptions = { maxAttempts: 3, baseDelayMs: 100, maxDelayMs: 2000, maxRetryAfterMs: 30_000 };
 const DEFAULT_TIMEOUT_MS = 65_000;
@@ -140,6 +149,23 @@ function retryAfterMs(h: string | null): number | undefined {
   return Number(h.trim()) * 1000;
 }
 
+export function validatedBaseUrl(baseUrl: string): string {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new TypeError('baseUrl must be an absolute http(s) URL');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new TypeError('baseUrl must use http or https');
+  // Bearer tokens never travel over plain HTTP to another machine: http is
+  // accepted only for loopback (the local reference and demos).
+  if (url.protocol === 'http:' && !isLoopback(url.hostname)) {
+    throw new TypeError('baseUrl must use https unless the host is loopback (localhost, 127.0.0.0/8 or [::1])');
+  }
+  if (url.search || url.hash || url.username || url.password) throw new TypeError('baseUrl must not contain credentials, query or fragment');
+  return url.href.replace(/\/+$/, '');
+}
+
 /**
  * Client for the Steelmatter R0 API (api/openapi.yaml). One method per
  * operation; method names are the OpenAPI operationIds. A client holds one
@@ -157,20 +183,7 @@ export class SteelmatterClient {
   readonly #random: () => number;
 
   constructor(options: ClientOptions) {
-    let url: URL;
-    try {
-      url = new URL(options.baseUrl);
-    } catch {
-      throw new TypeError('baseUrl must be an absolute http(s) URL');
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new TypeError('baseUrl must use http or https');
-    // Bearer tokens never travel over plain HTTP to another machine: http is
-    // accepted only for loopback (the local reference and demos).
-    if (url.protocol === 'http:' && !isLoopback(url.hostname)) {
-      throw new TypeError('baseUrl must use https unless the host is loopback (localhost, 127.0.0.0/8 or [::1])');
-    }
-    if (url.search || url.hash || url.username || url.password) throw new TypeError('baseUrl must not contain credentials, query or fragment');
-    this.baseUrl = url.href.replace(/\/+$/, '');
+    this.baseUrl = validatedBaseUrl(options.baseUrl);
     if (options.token === undefined || options.token === '') throw new TypeError('token is required');
     this.#token = options.token;
     this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -362,6 +375,122 @@ export class SteelmatterClient {
     return this.#call({ method: 'POST', path: '/v1/recovery/resume', expect: [200], errors: E_RECOVERY, idempotency: 'idempotent' }, opts);
   }
 
+  // ---- Module 1 §5A read projections ----
+
+  /**
+   * Module 1 §5A. The review view: exact material action, approval obligation
+   * and state, latest decision, this instruction's reservation, execution and
+   * the actions the caller may take. Readers: entitled approver, mandate
+   * owner, entitled issuer, assigned actor (403 for observers, 404 otherwise).
+   */
+  async reviewInstruction(instructionId: Identifier, opts?: RequestOptions): Promise<ApiResponse<ReviewView>> {
+    return this.#call({ method: 'GET', path: `/v1/instructions/${segment(instructionId, 'instructionId')}/review`, expect: [200], errors: E_READ_INSTRUCTION, idempotency: 'idempotent' }, opts);
+  }
+
+  /** Module 1 §5A. Observer or operator reads the investigation view of a dispatched operation. */
+  async getDispatchDetail(opRef: Identifier, opts?: RequestOptions): Promise<ApiResponse<DispatchDetail>> {
+    return this.#call({ method: 'GET', path: `/v1/dispatches/${segment(opRef, 'opRef')}/detail`, expect: [200], errors: E_READ, idempotency: 'idempotent' }, opts);
+  }
+
+  /**
+   * Module 1 §5A. Observer or operator lists dispatched operations, newest
+   * first. Pass the returned next_cursor with the same filter to continue;
+   * a cursor from another scope is refused (400).
+   */
+  async listDispatches(query?: DispatchListQuery, opts?: RequestOptions): Promise<ApiResponse<DispatchList>> {
+    const q = new URLSearchParams();
+    if (query?.execution !== undefined) q.set('execution', query.execution);
+    if (query?.limit !== undefined) {
+      if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 100) throw new TypeError('limit must be an integer in [1, 100]');
+      q.set('limit', String(query.limit));
+    }
+    if (query?.cursor !== undefined) q.set('cursor', query.cursor);
+    const qs = q.toString();
+    return this.#call({ method: 'GET', path: '/v1/dispatches' + (qs ? '?' + qs : ''), expect: [200], errors: E_READ_LIST, idempotency: 'idempotent' }, opts);
+  }
+
+  // ---- Module 1 §5B policy and assessments ----
+
+  /** Module 1 §5B. An entitled policy administrator publishes the next revision (201; 200 for a repeat; 409 on a stale expectation). */
+  async publishPolicy(body: PolicyPublishRequest, opts?: RequestOptions): Promise<ApiResponse<PolicyVersion>> {
+    return this.#call({ method: 'POST', path: '/v1/policies', body, expect: [201, 200], errors: E_PUBLISH_POLICY, idempotency: 'idempotent' }, opts);
+  }
+
+  /** Module 1 §5B. Owner, operator, observer or assessor reads the route's active policy revision. */
+  async getPolicy(routeId: Identifier, opts?: RequestOptions): Promise<ApiResponse<PolicyVersion>> {
+    return this.#call({ method: 'GET', path: `/v1/policies/${segment(routeId, 'routeId')}`, expect: [200], errors: E_READ, idempotency: 'idempotent' }, opts);
+  }
+
+  /** Module 1 §5B. The assessor identity records an assessment (201; 200 for the same content; 409 for the same ID with other content). */
+  async submitAssessment(body: AssessmentSubmission, opts?: RequestOptions): Promise<ApiResponse<AssessmentReceipt>> {
+    return this.#call({ method: 'POST', path: '/v1/assessments', body, expect: [201, 200], errors: E_WRITE_409_422, idempotency: 'idempotent' }, opts);
+  }
+
+  /** Module 1 §5B. Owner, operator, observer or assessor reads one recorded assessment, including a shadow finding (404 for another tenant's or an unknown ID). */
+  async getAssessment(assessmentId: Identifier, opts?: RequestOptions): Promise<ApiResponse<AssessmentView>> {
+    return this.#call({ method: 'GET', path: `/v1/assessments/${segment(assessmentId, 'assessmentId')}`, expect: [200], errors: E_READ, idempotency: 'idempotent' }, opts);
+  }
+
+  // ---- Module 1 §5C delegated grants ----
+
+  /** Module 1 §5C. The mandate owner delegates a narrowed grant (201; 200 for the same request; 422 when it would widen the parent). */
+  async createGrant(mandateId: Identifier, body: GrantCreateRequest, opts?: RequestOptions): Promise<ApiResponse<GrantView>> {
+    return this.#call({ method: 'POST', path: `/v1/mandates/${segment(mandateId, 'mandateId')}/grants`, body, expect: [201, 200], errors: E_WRITE_409_422, idempotency: 'idempotent' }, opts);
+  }
+
+  /** Module 1 §5C. Owner, operator or observer reads a grant with its lineage and effective scope. */
+  async getGrant(grantId: Identifier, opts?: RequestOptions): Promise<ApiResponse<GrantLineage>> {
+    return this.#call({ method: 'GET', path: `/v1/grants/${segment(grantId, 'grantId')}`, expect: [200], errors: E_READ, idempotency: 'idempotent' }, opts);
+  }
+
+  /** Module 1 §5C. The mandate owner revokes a grant and its descendants; repeatable. */
+  async revokeGrant(grantId: Identifier, opts?: RequestOptions): Promise<ApiResponse<GrantRevokeResponse>> {
+    return this.#call({ method: 'POST', path: `/v1/grants/${segment(grantId, 'grantId')}/revoke`, expect: [200], errors: E_WRITE_404, idempotency: 'idempotent' }, opts);
+  }
+
+  // ---- Module 1 §5D typed resource pools ----
+
+  /** Module 1 §5D. An owner defines a pool and its bindings (201; 200 for the same definition; 409 for the same id with another definition). */
+  async createPool(body: PoolCreateRequest, opts?: RequestOptions): Promise<ApiResponse<PoolView>> {
+    return this.#call({ method: 'POST', path: '/v1/pools', body, expect: [201, 200], errors: E_WRITE_409_422, idempotency: 'idempotent' }, opts);
+  }
+
+  /** Module 1 §5D. Owner, operator or observer reads a pool with its live accounting. */
+  async getPool(poolId: Identifier, opts?: RequestOptions): Promise<ApiResponse<PoolView>> {
+    return this.#call({ method: 'GET', path: `/v1/pools/${segment(poolId, 'poolId')}`, expect: [200], errors: E_READ, idempotency: 'idempotent' }, opts);
+  }
+
+  /** Module 1 §5D. The owner applies a governed capacity change (201; 200 for the same adjustment; 409 below exposure or on a stale revision). */
+  async adjustPool(poolId: Identifier, body: PoolAdjustmentRequest, opts?: RequestOptions): Promise<ApiResponse<PoolView>> {
+    return this.#call({ method: 'POST', path: `/v1/pools/${segment(poolId, 'poolId')}/adjustments`, body, expect: [201, 200], errors: E_WRITE_409, idempotency: 'idempotent' }, opts);
+  }
+
+  // ---- Module 1 §5E action-kind registry ----
+
+  /** Module 1 §5E. Any reader lists the registered action kinds and this deployment's qualification of each. */
+  async listActionKinds(opts?: RequestOptions): Promise<ApiResponse<ActionKinds>> {
+    return this.#call({ method: 'GET', path: '/v1/action-kinds', expect: [200], errors: E_READ_STATE, idempotency: 'idempotent' }, opts);
+  }
+
+  /** Module 3 operations described by the separate Qualification Envelope OpenAPI contract. */
+  readonly qualification = {
+    getQualificationEnvelope: async (opts?: RequestOptions): Promise<ApiResponse<QualificationEnvelopeStatus>> => {
+      return this.#call({ method: 'GET', path: '/v1/qualification-envelope', expect: [200], errors: E_READ_LIST, idempotency: 'idempotent' }, opts);
+    },
+
+    publishQualificationEnvelope: async (body: QualificationPublicationRequest, opts?: RequestOptions): Promise<ApiResponse<QualificationPublication>> => {
+      return this.#call({ method: 'POST', path: '/v1/qualification-envelope/publications', body, expect: [201], errors: E_ENVELOPE_PUBLICATION, idempotency: 'rate-limit-only' }, opts);
+    },
+
+    revokeQualification: async (body: QualificationRevocationRequest, opts?: RequestOptions): Promise<ApiResponse<QualificationRevocation>> => {
+      return this.#call({ method: 'POST', path: '/v1/qualification-envelope/revocations', body, expect: [201], errors: E_READ_LIST, idempotency: 'idempotent' }, opts);
+    },
+
+    recordQualificationObservation: async (body: QualificationObservationRequest, opts?: RequestOptions): Promise<ApiResponse<QualificationObservation>> => {
+      return this.#call({ method: 'POST', path: '/v1/qualification-envelope/observations', body, expect: [200], errors: E_READ_LIST, idempotency: 'rate-limit-only' }, opts);
+    },
+  };
+
   // ---- transport ----
 
   // The result is typed per response; for a union T it is the union of
@@ -405,7 +534,13 @@ export class SteelmatterClient {
     if (typeof token !== 'string' || token === '' || /[\r\n]/.test(token)) throw new SteelmatterError('token source returned an invalid token');
     const headers: Record<string, string> = { ...this.#headers, Accept: 'application/json', Authorization: `Bearer ${token}` };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
-    const timeout = AbortSignal.timeout(timeoutMs);
+    // A referenced timer, not AbortSignal.timeout: that one is unreferenced
+    // and lets the event loop drain before it fires when nothing else is
+    // pending (observed on Node 22), which would leave a hung request
+    // neither answered nor timed out.
+    const timeoutCtl = new AbortController();
+    const timer = setTimeout(() => timeoutCtl.abort(new DOMException(`timed out after ${timeoutMs} ms`, 'TimeoutError')), timeoutMs);
+    const timeout = timeoutCtl.signal;
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let res: Response | undefined;
     let text: string;
@@ -428,6 +563,7 @@ export class SteelmatterClient {
       }
       text = await readLimited(res);
     } catch (e) {
+      clearTimeout(timer);
       if (signal?.aborted) throw signal.reason;
       if (e instanceof BodyError) {
         return { kind: 'error', error: new SteelmatterResponseError(`${call.method} ${call.path}: ${e.message}`, { status: res!.status, requestId: res!.headers.get('x-request-id') ?? undefined }) };
@@ -440,6 +576,7 @@ export class SteelmatterClient {
           { timedOut, attempts: attempt, cause: e }),
       };
     }
+    clearTimeout(timer);
     const requestId = res.headers.get('x-request-id') ?? undefined;
     let parsed: unknown;
     const type = res.headers.get('content-type') ?? '';

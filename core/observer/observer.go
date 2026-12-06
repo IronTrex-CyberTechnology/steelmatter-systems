@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -46,6 +47,10 @@ type Result struct {
 	Digest               string
 	JWS                  string
 	ObservedAt           time.Time
+	// Rows are every destination row the readback reported for the
+	// operation (M1-T15): the primary row and any duplicates, preserved
+	// exactly as reported. Empty for the synthetic R0 target.
+	Rows []connector.Order
 }
 
 // ErrUnknownOperation means no committed operation exists for the ID.

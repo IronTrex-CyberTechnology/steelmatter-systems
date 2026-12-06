@@ -63,7 +63,19 @@ type TrustedKey struct {
 
 // KnownPurposes are the only valid purposes: the four signed JWS types
 // (I02 §5; CLR-03). core/contract asserts this list matches its own types.
-var KnownPurposes = []string{"SM-MANDATE+JWS", "SM-PERMIT+JWS", "SM-EXECUTION+JWS", "SM-OBSERVATION+JWS"}
+var KnownPurposes = []string{"SM-MANDATE+JWS", "SM-PERMIT+JWS", "SM-EXECUTION+JWS", "SM-OBSERVATION+JWS", "SM-CONTROL+JWS"}
+
+// RegisterPurpose adds a signed JWS type a build defines outside this
+// package (core/contract registers the flight record's). It must be called
+// during package initialisation.
+func RegisterPurpose(p string) {
+	for _, k := range KnownPurposes {
+		if k == p {
+			return
+		}
+	}
+	KnownPurposes = append(KnownPurposes, p)
+}
 
 // checkPurposes requires a non-empty list of distinct, exactly spelled known
 // purposes. Unknown values, other letter case, whitespace and repeats are

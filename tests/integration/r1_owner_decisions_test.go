@@ -84,11 +84,35 @@ func TestR1BackendRefusesOwnerCredentials(t *testing.T) {
 	h := dbtest.New(t)
 	ah := dbtest.NewAnchor(t)
 	ctx := context.Background()
-	if err := engine.CheckNotOwner(ctx, h.Admin, "engine", "steelmatter", "steelmatter_meta", "target"); err == nil {
+	if err := engine.CheckBackendRole(ctx, h.Admin); err == nil {
 		t.Fatal("engine owner credentials accepted")
 	}
-	if err := engine.CheckNotOwner(ctx, h.Executor, "engine", "steelmatter", "steelmatter_meta", "target"); err != nil {
+	if err := engine.CheckBackendRole(ctx, h.Executor); err != nil {
 		t.Fatalf("executor refused: %v", err)
+	}
+	for _, schema := range []string{"m2", "m3", "m4"} {
+		t.Run(schema, func(t *testing.T) {
+			// The shared primary can contain schemas from other module builds.
+			// Change ownership of only this empty fixture in the disposable database.
+			if _, err := h.Admin.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+schema); err != nil {
+				t.Fatal(err)
+			}
+			table := schema + ".runtime_role_fixture"
+			if _, err := h.Admin.Exec(ctx, "CREATE TABLE "+table+" (id integer)"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := h.Admin.Exec(ctx, "DROP TABLE "+table); err != nil {
+					t.Error(err)
+				}
+			})
+			if _, err := h.Admin.Exec(ctx, "ALTER TABLE "+table+" OWNER TO steelmatter_executor"); err != nil {
+				t.Fatal(err)
+			}
+			if err := engine.CheckBackendRole(ctx, h.Executor); err == nil {
+				t.Fatalf("runtime role accepted ownership in %s", schema)
+			}
+		})
 	}
 	if err := engine.CheckNotOwner(ctx, ah.Admin, "anchor", "anchor"); err == nil {
 		t.Fatal("anchor owner credentials accepted")

@@ -15,7 +15,6 @@ import (
 
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/anchor"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector"
-	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/contract"
 )
 
 // UseAnchor connects the engine to the recovery anchor (D5 v3) and adopts
@@ -181,6 +180,15 @@ func (e *Engine) InitializeRecovery(ctx context.Context, c connector.Connector) 
 	}
 	if _, err := e.Anchor.DisableWrites(ctx, "startup recovery check"); err != nil {
 		return nil, err
+	}
+	// A repair whose confirmation reached the anchor before the service
+	// stopped, and whose primary transaction did not commit, is applied
+	// now from the anchored record. Otherwise the anchor would say
+	// "committed" and the primary "held" until somebody repeated the
+	// confirmation. A record that cannot be applied changes nothing here;
+	// POST /v1/recovery/reconcile reports it.
+	if _, err := e.replayConfirmedRepairs(ctx); err != nil {
+		return nil, dependency("recovery anchor", err)
 	}
 	return e.TryResume(ctx, c)
 }
@@ -481,8 +489,8 @@ func (e *Engine) deliveryRevision(ctx context.Context, delivery string) (*int64,
 // 2026: the delivery check must not be optional). Such an action was built
 // before the check existed or without a destination; amending it builds a
 // new one with the revision.
-func (e *Engine) requireDeliveryRevision(a *contract.Action) error {
-	if e.Connector != nil && a.DeliveryRevision == nil {
+func (e *Engine) requireDeliveryRevision(a *material) error {
+	if e.Connector != nil && a.LocationRevision == nil {
 		return fault("DELIVERY_REVISION_STALE", "the action has no delivery address revision; amend the instruction so it is authorised with one")
 	}
 	return nil

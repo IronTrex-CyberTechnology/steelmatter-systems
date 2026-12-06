@@ -17,7 +17,7 @@ go mod verify
 
 KEYS="$ROOT/.local/keys"
 # name:purpose[,purpose] (purposes = JWS typ values the key may sign; I02 contract §5)
-for spec in "steelmatter-service:SM-PERMIT+JWS,SM-EXECUTION+JWS" "steelmatter-observer:SM-OBSERVATION+JWS" "synthetic-owner:SM-MANDATE+JWS"; do
+for spec in "steelmatter-service:SM-PERMIT+JWS,SM-EXECUTION+JWS,SM-CONTROL+JWS" "steelmatter-observer:SM-OBSERVATION+JWS" "synthetic-owner:SM-MANDATE+JWS"; do
   name="${spec%%:*}"; purposes="${spec#*:}"
   if [[ -f "$KEYS/$name.key.pem" ]]; then
     log "synthetic key $name exists"

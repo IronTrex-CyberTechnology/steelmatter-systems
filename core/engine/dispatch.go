@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/actionkind"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/anchor"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/auth"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector"
@@ -42,6 +43,16 @@ type DispatchResult struct {
 	Created bool   `json:"-"`
 }
 
+// dispatchGate is the gate a build installs before dispatch intent is
+// recorded: the DigiAuth escalation gate (escalations.go) where the build
+// carries it. Nil, the state of a build without it, changes nothing.
+var dispatchGate func(ctx context.Context, e *Engine, p auth.Principal, a *admission, actionJSON []byte, permitJWS string) error
+
+// admitGate is the gate a build installs before Admit commits: an action
+// that a dispatch gate would pause is refused here, so the synthetic
+// admission path cannot stand in for the gated one. Nil changes nothing.
+var admitGate func(ctx context.Context, e *Engine, p auth.Principal, a *admission) error
+
 // Dispatch records R1 dispatch intent for the exact permitted action. It runs
 // the same authorisation gate as Admit, then in one transaction consumes the
 // permit, records the operation (op_ref = the permit's operation ID), freezes
@@ -58,6 +69,19 @@ type DispatchResult struct {
 // An identical repeat returns the stored state (Created false); a different
 // action for the same instruction conflicts.
 func (e *Engine) Dispatch(ctx context.Context, p auth.Principal, actionJSON []byte, permitJWS string) (*DispatchResult, error) {
+	res, err := e.dispatch(ctx, p, actionJSON, permitJWS)
+	if err != nil && dispatchRefused != nil {
+		dispatchRefused(ctx, e, p, permitJWS, err)
+	}
+	return res, err
+}
+
+// dispatchRefused, when a build sets it, is told of a dispatch that
+// returned an error, after its transaction ended (the flight recorder keeps
+// refusals of a valid permit). It never changes the error returned.
+var dispatchRefused func(ctx context.Context, e *Engine, p auth.Principal, permitJWS string, err error)
+
+func (e *Engine) dispatch(ctx context.Context, p auth.Principal, actionJSON []byte, permitJWS string) (*DispatchResult, error) {
 	if e.Cfg.CompanyRef == "" {
 		return nil, fault("SERVICE_UNAVAILABLE", "no destination company is configured for dispatch")
 	}
@@ -71,7 +95,10 @@ func (e *Engine) Dispatch(ctx context.Context, p auth.Principal, actionJSON []by
 	if err != nil {
 		return nil, err
 	}
-	permit, action := a.permit, a.action
+	permit, action := a.permit, a.material
+	if !e.kindEnabled(action.Kind) {
+		return nil, fault("ADAPTER_UNSUPPORTED", "KIND_NOT_ENABLED: action kind %s is not enabled for execution on this deployment; nothing was dispatched", action.Kind)
+	}
 	// R1-DEF-12: a dispatch that no connector can ever settle would strand
 	// the amount as unresolved. Refuse before anything is consumed or moved.
 	if e.Connector == nil {
@@ -91,10 +118,40 @@ func (e *Engine) Dispatch(ctx context.Context, p auth.Principal, actionJSON []by
 		}
 		return nil, err
 	}
+	// M1-T23: a retired route accepts no new dispatch; an identical repeat
+	// of one recorded before retirement still returns its state.
+	// M1-T22: a withdrawn coverage claim blocks new dispatches too.
+	for _, gate := range []func(context.Context) error{e.requireRouteOpen, e.requireQualified} {
+		if err := gate(ctx); err != nil {
+			if d, gerr := e.GetDispatch(ctx, p.Tenant, permit.OperationID); gerr == nil && d != nil && d.ActionDigest == a.actionDigest {
+				return d, nil
+			}
+			return nil, err
+		}
+	}
+	// Wave 2: the DigiAuth escalation gate (escalations.go). An action that
+	// needs a device approval is paused here, before anything is consumed
+	// or sent; a routine action, or one whose approval was consumed by
+	// ResumeEscalation, continues on the existing path.
+	if dispatchGate != nil {
+		if err := dispatchGate(ctx, e, p, a, actionJSON, permitJWS); err != nil {
+			return nil, err
+		}
+	}
 	if err := e.checkAnchorClock(ctx); err != nil {
 		return nil, err
 	}
 	if err := e.checkReadiness(ctx, p, a); err != nil {
+		return nil, err
+	}
+	// Worker leases (Module 1 B08): with leases enabled, only the worker
+	// holding the operation's partitions may admit it. Nothing is consumed
+	// on a refusal, so the caller retries with the same permit.
+	lease, err := e.holdLease(ctx, p.Tenant, permit.MandateID, permit.OperationID, leaseAdmit)
+	if err != nil {
+		if d, gerr := e.GetDispatch(ctx, p.Tenant, permit.OperationID); gerr == nil && d != nil && d.ActionDigest == a.actionDigest {
+			return d, nil
+		}
 		return nil, err
 	}
 	var res *DispatchResult
@@ -102,6 +159,11 @@ func (e *Engine) Dispatch(ctx context.Context, p auth.Principal, actionJSON []by
 	err = e.inTx(ctx, permit.OperationID, func(tx pgx.Tx) error {
 		res = nil
 		if err := e.lockForAdmission(ctx, tx, p, a); err != nil {
+			return err
+		}
+		// The fencing token is compared under the mandate lock, in the
+		// transaction that consumes the permit and moves the amount.
+		if err := e.verifyLease(ctx, tx, p.Tenant, permit.MandateID, permit.OperationID, leaseAdmit, lease); err != nil {
 			return err
 		}
 		if r0, err := loadOperationByInstruction(ctx, tx, p.Tenant, permit.InstructionID, e.Cfg.AdapterID); err != nil {
@@ -119,6 +181,25 @@ func (e *Engine) Dispatch(ctx context.Context, p auth.Principal, actionJSON []by
 			}
 			res = stored
 			return nil
+		}
+		var prior *anchor.IntentRecord
+		a.countedAt, a.priorDecision, a.decision = nil, nil, nil
+		if e.Anchor != nil {
+			prior, err = e.priorIntent(ctx, p.Tenant, permit.OperationID)
+			if err != nil {
+				return anchorFault(err)
+			}
+			if prior != nil {
+				if prior.Resources != nil {
+					a.countedAt = prior.Resources.CountedAt
+				}
+				if len(prior.PolicyBinding) > 0 {
+					a.priorDecision = &PolicyBindingRecord{}
+					if err := json.Unmarshal(prior.PolicyBinding, a.priorDecision); err != nil {
+						return fault("REVISION_STALE", "invalid anchored policy binding for %s", permit.OperationID)
+					}
+				}
+			}
 		}
 		if err := e.verifyLiveAdmission(ctx, tx, p, a); err != nil {
 			return err
@@ -140,13 +221,18 @@ func (e *Engine) Dispatch(ctx context.Context, p auth.Principal, actionJSON []by
 		}
 		is := a.issuance
 
-		tag, err := tx.Exec(ctx, `UPDATE steelmatter.issuances SET status = 'CONSUMED', consumed_at = clock_timestamp()
-			WHERE tenant_id = $1 AND permit_id = $2 AND status = 'ACTIVE' AND clock_timestamp() < expires_at`, p.Tenant, permit.PermitID)
-		if err != nil {
+		if err := a.consume(ctx, tx); err != nil {
 			return err
 		}
-		if tag.RowsAffected() != 1 {
-			return fault("PERMIT_EXPIRED", "permit expired during dispatch")
+		if prior != nil && (a.decision == nil) != (a.priorDecision == nil) {
+			return fault("REVISION_STALE", "the active policy differs from the anchored admission")
+		}
+		if a.priorDecision != nil {
+			if err := restoreAdmissionDecision(ctx, tx, p.Tenant, permit.OperationID, permit.InstructionID, permit.ActionRevision, a.actionDigest, a.priorDecision); err != nil {
+				return err
+			}
+		} else if err := recordAdmissionDecision(ctx, tx, p.Tenant, permit.OperationID, a.decision); err != nil {
+			return err
 		}
 		var now time.Time
 		if err := tx.QueryRow(ctx, `SELECT date_trunc('second', clock_timestamp())`).Scan(&now); err != nil {
@@ -157,17 +243,10 @@ func (e *Engine) Dispatch(ctx context.Context, p auth.Principal, actionJSON []by
 		// authorised request, so the same intent (and admission time) is
 		// reused and the append is an idempotent repeat.
 		admitted := now
-		var prior *anchor.IntentRecord
-		if e.Anchor != nil {
-			prior, err = e.priorIntent(ctx, p.Tenant, permit.OperationID)
-			if err != nil {
-				return anchorFault(err)
-			}
-			if prior != nil && prior.AdmittedAt != "" && prior.PermitDigest == a.verified.Digest && prior.ActionDigest == a.actionDigest &&
-				prior.AmountMinor == is.Amount {
-				if t, err := time.Parse(time.RFC3339, prior.AdmittedAt); err == nil {
-					admitted = t
-				}
+		if prior != nil && prior.AdmittedAt != "" && prior.PermitDigest == a.verified.Digest && prior.ActionDigest == a.actionDigest &&
+			prior.AmountMinor == is.Amount {
+			if t, err := time.Parse(time.RFC3339, prior.AdmittedAt); err == nil {
+				admitted = t
 			}
 		}
 		payload, _ := json.Marshal(map[string]any{
@@ -178,10 +257,10 @@ func (e *Engine) Dispatch(ctx context.Context, p auth.Principal, actionJSON []by
 			args []any
 		}{
 			{`INSERT INTO steelmatter.dispatches (tenant_id, op_ref, instruction_id, action_revision, mandate_id, company_ref, permit_id, control_epoch,
-			  action_canonical, action_digest, permit_digest, amount_minor, status, created_at, updated_at, admitted_at)
-			  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'PENDING', $13, $13, $14)`,
+			  action_canonical, action_digest, permit_digest, amount_minor, status, last_outcome, created_at, updated_at, admitted_at)
+			  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'PENDING', $15, $13, $13, $14)`,
 				[]any{p.Tenant, permit.OperationID, action.InstructionID, action.ActionRevision, permit.MandateID, e.Cfg.CompanyRef, permit.PermitID,
-					permit.ControlEpoch, a.canonical, a.actionDigest, a.verified.Digest, is.Amount, now, admitted}},
+					permit.ControlEpoch, a.canonical, a.actionDigest, a.verified.Digest, is.Amount, now, admitted, OutcomeQueued}},
 			// Freeze the revision: no amendment once the order may exist.
 			{`UPDATE steelmatter.action_revisions SET status = 'COMMITTED' WHERE tenant_id = $1 AND instruction_id = $2 AND action_revision = $3`,
 				[]any{p.Tenant, action.InstructionID, action.ActionRevision}},
@@ -207,12 +286,44 @@ func (e *Engine) Dispatch(ctx context.Context, p auth.Principal, actionJSON []by
 			ir := anchor.IntentRecord{AdmittedAt: ts(admitted), Tenant: p.Tenant, OpRef: permit.OperationID, InstructionID: action.InstructionID,
 				ActionRevision: action.ActionRevision, MandateID: permit.MandateID, ControlEpoch: permit.ControlEpoch, CompanyRef: e.Cfg.CompanyRef,
 				PermitID: permit.PermitID, PermitJWS: permitJWS, PermitDigest: a.verified.Digest, ActionCanonical: string(a.canonical),
-				ActionDigest: a.actionDigest, AmountMinor: is.Amount, Currency: action.Currency, SupplierRef: action.SupplierID,
-				SupplierRevision: action.SupplierRevision, DeliveryRef: action.DeliveryID}
+				ActionDigest: a.actionDigest, AmountMinor: is.Amount, Currency: action.Currency, SupplierRef: action.Counterparty,
+				SupplierRevision: action.CounterpartyRevision, DeliveryRef: action.Location}
+			if action.Kind != actionkind.PurchaseOrderIssue {
+				ir.Kind = action.Kind
+			}
 			// A retry reuses its earlier intent unchanged; an intent written
 			// before the source fields existed stays without them.
 			if prior == nil || prior.SourceSystem != "" {
 				src.apply(&ir)
+			}
+			if b := a.decision.binding(); b != nil && (prior == nil || len(prior.PolicyBinding) > 0) {
+				ir.PolicyBinding = mustJSON(b)
+			}
+			// The envelope generation this admission was decided under, as
+			// envelopeAdmission recorded it earlier in this transaction.
+			if e.Cfg.Envelope != nil && (prior == nil || prior.QualificationGeneration > 0) {
+				err := tx.QueryRow(ctx, `SELECT generation, payload_sha256 FROM steelmatter.qualification_decisions
+					WHERE tenant_id = $1 AND op_ref = $2 AND boundary = 'admission'`, p.Tenant, permit.OperationID).Scan(&ir.QualificationGeneration, &ir.QualificationPayloadSHA256)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+			}
+			if prior == nil || prior.Resources != nil {
+				resources := &anchor.ResourceSnapshot{CountedAt: a.countedAt}
+				if scope := a.grantScope; scope != nil {
+					resources.GrantID = scope.GrantIDs[len(scope.GrantIDs)-1]
+					resources.ChainDigest = scope.ChainDigest
+				}
+				pools := a.pools.forAmount(is.Amount)
+				if len(pools.pools) > 0 {
+					resources.Pools = make(map[string]string, len(pools.pools))
+					for _, pool := range pools.pools {
+						resources.Pools[pool.PoolID] = pool.Definition
+					}
+				}
+				ir.Resources = resources
+			} else if a.grantScope != nil || len(a.pools.forAmount(is.Amount).pools) > 0 {
+				return fault("REVISION_STALE", "the historical intent lacks the original grant or pool bindings")
 			}
 			if _, err := e.Anchor.Append(ctx, anchor.DispatchIntent, p.Tenant, permit.OperationID, ir, e.anchorGen.Load()); err != nil {
 				return anchorFault(err)
@@ -295,7 +406,7 @@ func (e *Engine) checkReadiness(ctx context.Context, p auth.Principal, a *admiss
 	} else if d != nil {
 		return nil
 	}
-	r, err := e.Connector.Readiness(ctx, toConnectorAction(a.permit.OperationID, e.Cfg.CompanyRef, a.verified.Digest, a.action, 0))
+	r, err := e.Connector.Readiness(ctx, a.material.connectorAction(a.permit.OperationID, e.Cfg.CompanyRef, a.verified.Digest, 0))
 	if err != nil {
 		return dependency("destination", err)
 	}

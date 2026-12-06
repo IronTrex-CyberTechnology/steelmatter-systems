@@ -51,16 +51,16 @@ const ops = operations();
 
 const isR1 = (o: Op) => o.path.startsWith('/v1/dispatches') || o.path.startsWith('/v1/recovery') || o.path.endsWith('/approvals');
 
-test('the OpenAPI document declares the 12 documented operations', () => {
-  assert.equal(ops.filter((o) => !isR1(o)).length, 12);
+test('the OpenAPI document declares the 24 documented operations (12 plus the Module 1 review, policy, assessment, grant, pool and action-kind operations)', () => {
+  assert.equal(ops.filter((o) => !isR1(o)).length, 24);
 });
 
-test('the OpenAPI document declares the 14 R1 dispatch, repair, recovery and approval operations', () => {
-  assert.equal(ops.filter(isR1).length, 14);
+test('the OpenAPI document declares the 16 R1 dispatch, repair, recovery, approval and Module 1 read operations', () => {
+  assert.equal(ops.filter(isR1).length, 16);
 });
 
 // POST operations that take no request body.
-const noBody = ['revokeMandate', 'reconcileOperation', 'settleDispatch', 'confirmRepair', 'checkRestore', 'reconcileRestore', 'resumeWrites'];
+const noBody = ['revokeMandate', 'reconcileOperation', 'settleDispatch', 'confirmRepair', 'checkRestore', 'reconcileRestore', 'resumeWrites', 'revokeGrant'];
 
 test('every OpenAPI operationId is a client method, and nothing else is', () => {
   const methods = Object.getOwnPropertyNames(SteelmatterClient.prototype).filter((n) => n !== 'constructor').sort();
@@ -68,7 +68,7 @@ test('every OpenAPI operationId is a client method, and nothing else is', () => 
 });
 
 test('each method calls its operation with the documented method, path and success statuses', async () => {
-  const sample: Record<string, string> = { mandate_id: 'm-1', instruction_id: 'i-1', operation_id: 'o-1', adapter_id: 'a-1', op_ref: 'op-1', repair_id: 'rep-1' };
+  const sample: Record<string, string> = { mandate_id: 'm-1', instruction_id: 'i-1', operation_id: 'o-1', adapter_id: 'a-1', op_ref: 'op-1', repair_id: 'rep-1', route_id: 'r-1', grant_id: 'g-1', pool_id: 'pool-1', assessment_id: 'asm-1' };
   for (const op of ops) {
     const seen: { method: string; path: string }[] = [];
     for (const status of op.success) {
@@ -117,7 +117,7 @@ test('each operation types exactly its documented error statuses as SteelmatterA
     400: 'SCHEMA_VIOLATION', 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 409: 'REVISION_STALE',
     422: 'UNSUPPORTED_VERSION', 429: 'RATE_LIMITED', 500: 'INTERNAL_ERROR', 503: 'SERVICE_UNAVAILABLE',
   };
-  const sample: Record<string, string> = { mandate_id: 'm-1', instruction_id: 'i-1', operation_id: 'o-1', adapter_id: 'a-1', op_ref: 'op-1', repair_id: 'rep-1' };
+  const sample: Record<string, string> = { mandate_id: 'm-1', instruction_id: 'i-1', operation_id: 'o-1', adapter_id: 'a-1', op_ref: 'op-1', repair_id: 'rep-1', route_id: 'r-1', grant_id: 'g-1', pool_id: 'pool-1', assessment_id: 'asm-1' };
   for (const op of ops) {
     assert.ok(op.errors.length > 0, `${op.id} documents error statuses`);
     for (const [s, code] of Object.entries(codeFor)) {

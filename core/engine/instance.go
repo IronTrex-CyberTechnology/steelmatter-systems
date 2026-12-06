@@ -102,17 +102,26 @@ func (in *Instance) Close() {
 	}
 }
 
+// CheckBackendRole requires a restricted runtime login for every installed
+// product schema on the primary database. Absent schemas have no objects to check.
+func CheckBackendRole(ctx context.Context, pool *pgxpool.Pool) error {
+	return CheckNotOwner(ctx, pool, "STEELMATTER_DATABASE_URL", "steelmatter", "steelmatter_meta", "target", "m2", "m3", "m4")
+}
+
 // CheckNotOwner refuses a database connection whose role is a superuser or
-// owns (directly or through membership) the given schemas or any table in
-// them (decision 7, 30 Oct 2026): the running backend never uses
+// owns the given schemas or any table in them: directly, through a
+// membership it inherits (USAGE), or through a membership it can only
+// SET ROLE to (SET) (decision 7, 30 Oct 2026): the running backend never uses
 // owner credentials, so database-owner changes stay an administrator action.
 func CheckNotOwner(ctx context.Context, pool *pgxpool.Pool, what string, schemas ...string) error {
 	var role string
 	var owner bool
 	err := pool.QueryRow(ctx, `SELECT current_user, r.rolsuper OR r.rolbypassrls
-		OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname = ANY($1) AND pg_has_role(current_user, n.nspowner, 'USAGE'))
+		OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname = ANY($1)
+		           AND (pg_has_role(current_user, n.nspowner, 'USAGE') OR pg_has_role(current_user, n.nspowner, 'SET')))
 		OR EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		           WHERE n.nspname = ANY($1) AND pg_has_role(current_user, c.relowner, 'USAGE'))
+		           WHERE n.nspname = ANY($1)
+		           AND (pg_has_role(current_user, c.relowner, 'USAGE') OR pg_has_role(current_user, c.relowner, 'SET')))
 		FROM pg_roles r WHERE r.rolname = current_user`, schemas).Scan(&role, &owner)
 	if err != nil {
 		return fmt.Errorf("%s role check: %w", what, err)
