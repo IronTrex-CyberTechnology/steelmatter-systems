@@ -166,7 +166,7 @@ for (const k of only) {
 const bin = (n) => join(app, 'node_modules', '.bin', n);
 if (packed.verifier) {
   const r = run(bin('steelmatter-verify'), [], { cwd: app });
-  check(r.status === 2 && r.stderr.includes('usage: steelmatter-verify verify'), `steelmatter-verify without arguments: status ${r.status}\n${r.stderr}`);
+  check(r.status === 2 && r.stderr.includes('usage: steelmatter-verify (verify|audit) --trust'), `steelmatter-verify without arguments: status ${r.status}\n${r.stderr}`);
 }
 if (packed.mcp) {
   const r = run(bin('steelmatter-mcp'), [], { cwd: app, input: '', env: { PATH: process.env.PATH ?? '', STEELMATTER_MCP_TOKEN: 'synthetic-token' } });
