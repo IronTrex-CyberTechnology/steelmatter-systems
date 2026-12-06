@@ -190,3 +190,15 @@ test('T42: the installed CLI requires explicit trust anchors and makes no networ
   assert.ok(Object.values(report.records).every((x: any) => x.issuer === 'TRUSTED'));
   assert.deepEqual(networkAttempts(netLog), [], 'the CLI attempted network access');
 });
+
+test('installed audit command requires a trusted, chronologically consistent observed match', () => {
+  const { app, bin, env, netLog } = install();
+  writeFileSync(join(app, 'audit-trust.json'), JSON.stringify(fx.trust_store));
+  for (const [name, expected] of [['complete', 0], ['observer-mismatch', 1], ['broken-permit-link', 1]] as const) {
+    writeFileSync(join(app, 'audit-input.json'), JSON.stringify(byName(name)));
+    const result = run(bin, ['audit', '--trust', 'audit-trust.json', '--bundle', 'audit-input.json',
+      '--format', 'json', '--fail-on', 'integrity'], { cwd: app, env });
+    assert.equal(result.status, expected, result.stdout + result.stderr);
+  }
+  assert.deepEqual(networkAttempts(netLog), []);
+});
