@@ -15,7 +15,8 @@ steelmatter-verify verify --trust TRUST_STORE.json --bundle EVIDENCE.json \
 ```
 A report is printed with each dimension separate. The exit status is 0 once a
 report is produced, 1 when a dimension named in `--fail-on` is not clean, and
-2 for usage or input errors.
+2 for usage or input errors. Selecting `observation` also requires integrity,
+issuer trust, valid payloads and complete linkage across the bundle.
 
 ## Library
 ```ts
@@ -40,3 +41,10 @@ cd packages/verifier && npm ci --ignore-scripts && npm run build && npm test
 installs into an empty project (see [docs/npm-packages.md](../../docs/npm-packages.md)).
 
 Licensed under Apache-2.0; see `LICENSE` and `NOTICE`.
+
+### Audit a completed operation
+
+Run `steelmatter-verify audit --trust trust.json --bundle evidence.json --format json`.
+Exit 0 requires trusted signatures, supported records, complete linkage, consistent
+chronology and a matching observation. An expired permit can still document a
+historical operation. Use `--fail-on usability` to check current permit usability.

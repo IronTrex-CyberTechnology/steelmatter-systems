@@ -16,7 +16,7 @@ import { verifyBundle, type EvidenceReport } from './evidence.ts';
 
 function usage(msg?: string): never {
   if (msg) console.error(`steelmatter-verify: ${msg}`);
-  console.error('usage: steelmatter-verify verify --trust FILE --bundle FILE [--now RFC3339] [--format text|json] [--fail-on LIST]\n  --fail-on dimensions: integrity,issuer,profile,linkage,chronology,observation,usability');
+  console.error('usage: steelmatter-verify (verify|audit) --trust FILE --bundle FILE [--now RFC3339] [--format text|json] [--fail-on LIST]\n  --fail-on dimensions: integrity,issuer,profile,linkage,chronology,observation,usability');
   process.exit(2);
 }
 
@@ -32,7 +32,12 @@ function flags(args: string[]): Record<string, string> {
 export function failures(r: EvidenceReport, dims: string[]): string[] {
   const recs = Object.entries(r.records);
   const bad: string[] = [];
-  for (const d of dims) {
+  // An observed match is actionable only for an authentic, linked bundle.
+  const required = new Set(dims);
+  if (required.has('observation')) {
+    for (const prerequisite of ['integrity', 'issuer', 'profile', 'linkage']) required.add(prerequisite);
+  }
+  for (const d of required) {
     if (d === 'integrity' && recs.some(([, x]) => x.integrity !== 'VALID')) bad.push(d);
     else if (d === 'issuer' && recs.some(([, x]) => x.issuer !== 'TRUSTED')) bad.push(d);
     else if (d === 'profile' && (recs.some(([, x]) => x.profile !== 'SUPPORTED' || x.payload !== 'VALID') || r.action.payload !== 'VALID')) bad.push(d);
@@ -61,7 +66,7 @@ function text(r: EvidenceReport): string {
   return lines.join('\n');
 }
 
-async function verifyCmd(args: string[]): Promise<void> {
+async function verifyCmd(args: string[], audit = false): Promise<void> {
   const f = flags(args);
   if (!f.trust || !f.bundle) usage('--trust and --bundle are required (trust anchors are never fetched)');
   let trust, bundle;
@@ -79,7 +84,9 @@ async function verifyCmd(args: string[]): Promise<void> {
   }
   const report = await verifyBundle(bundle, trust, now);
   process.stdout.write((f.format === 'json' ? JSON.stringify(report, null, 2) : text(report)) + '\n');
-  const bad = failures(report, f['fail-on'] ? f['fail-on'].split(',') : []);
+  const dimensions = f['fail-on'] ? f['fail-on'].split(',') : [];
+  if (audit) dimensions.push('observation', 'chronology');
+  const bad = failures(report, dimensions);
   if (bad.length > 0) {
     console.error(`steelmatter-verify: --fail-on dimensions not clean: ${bad.join(', ')}`);
     process.exit(1);
@@ -112,7 +119,7 @@ async function cross(inPath: string, outPath: string): Promise<void> {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-const run = cmd === 'verify' ? verifyCmd(args) : cmd === 'cross' && args.length === 2 ? cross(args[0], args[1]) : usage();
+const run = cmd === 'verify' || cmd === 'audit' ? verifyCmd(args, cmd === 'audit') : cmd === 'cross' && args.length === 2 ? cross(args[0], args[1]) : usage();
 run.catch((e) => {
   console.error(`steelmatter-verify: ${e?.code ?? ''} ${e?.message ?? e}`);
   process.exit(2);

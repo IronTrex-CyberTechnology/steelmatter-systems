@@ -134,6 +134,23 @@ test('CLI: --fail-on makes named dimensions gate the exit code', () => {
   assert.equal(cli(byName('complete').bundle, ['--fail-on', 'usability']).status, 1); // historical permit
 });
 
+test('CLI: observation requires trusted, intact records linked to the observed action', () => {
+  const check = (bundle: unknown) => cli(bundle, ['--fail-on', 'observation']);
+  assert.equal(check(byName('complete').bundle).status, 0);
+  const tampered = clone(byName('complete').bundle);
+  const [header, payload, signature] = tampered.records.mandate_jws.split('.');
+  const altered = (signature[0] === 'A' ? 'B' : 'A') + signature.slice(1);
+  tampered.records.mandate_jws = [header, payload, altered].join('.');
+  const result = check(tampered);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /integrity/);
+  const brokenLink = clone(byName('complete').bundle);
+  brokenLink.links.permit_digest = 'a'.repeat(64);
+  const unlinked = check(brokenLink);
+  assert.equal(unlinked.status, 1, unlinked.stderr);
+  assert.match(unlinked.stderr, /linkage/);
+});
+
 test('CLI: missing trust anchors is a usage error (no remote fetch)', () => {
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'verify', '--bundle', 'x.json'], { encoding: 'utf8' });
   assert.equal(r.status, 2);
