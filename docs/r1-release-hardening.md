@@ -33,4 +33,4 @@ Developer checks and independent SDET verification remain separate. The independ
 
 - T17–T19 (exact-action human approval) stay in R1 and are implemented; see [r1-decisions.md](r1-decisions.md), decision 9.
 - HELD money is released only with anchor proof that no purchase occurred and that the reference is permanently blocked; a three-person repair alone cannot release it (decision 3). Automated recovery never uses a human note as proof of no purchase.
-- This is a proposed version 2 contract addition. Both developers must include it in their shared interface review before merging; existing external verifiers must be upgraded to verify version 2 records.
+- External verifiers must support version 2 execution and observation payloads to verify R1 records.

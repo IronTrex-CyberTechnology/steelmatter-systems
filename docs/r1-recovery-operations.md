@@ -21,8 +21,8 @@ work; nothing is sent to Odoo except lookups and fences (never in OBSERVE_ONLY).
 Held and committed amounts are never released without proof.
 
 Standard path: `check` (writes go off if a signal is found) → `reconcile`
-(rebuild from the anchor, settle by lookup, never create an order) → fix whatever
-`problems` lists → `resume` (the gate checks run; writes come back only if all
+(rebuild from the anchor, settle by lookup, never create an order) → resolve each entry in
+`problems` using section 4 → `resume` (the gate checks run; writes come back only if all
 pass).
 
 ## 2. The window before detection
@@ -153,11 +153,10 @@ confirmed by lookup before any amount moves out of held.
 | `GET /v1/instructions/{id}` | `status` is `OPEN`, `COMMITTED` or `SUPERSEDED`; `superseded_by` names the instruction recovery kept. |
 | `POST /v1/actions/evaluate`, `POST /v1/dispatches` | 503 while writes are off or `RESTORE_SUSPECTED`; 409 `INSTRUCTION_SUPERSEDED`. |
 
-## 7. Open items
+## 7. Recovery limits
 
 - Odoo-side check: the module deduplicates by `op_ref` only. A per-source-record
   check in the module (if approved by the product owner) would add a second barrier; the
   engine's check does not depend on it.
 - `REVISION_NUMBER_TAKEN` resolution (section 4, C).
-- The anchor query by source key scans the intent records; add an index on the
-  source fields when the anchor grows.
+- The anchor query by source key scans the intent records. Its cost grows with the history retained.

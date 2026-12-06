@@ -46,7 +46,7 @@ The service is written in Go ([ADR-001](docs/adr/ADR-001-go-service.md)). Start 
 - **I03–I06 core transactions:** transactional budget accounting, exact-action admission and crash recovery; see [docs/engine.md](docs/engine.md). The R0 baseline includes 40 integration scenarios covering T01–T16, T20, T22, T23, T27, T28 and T39–T41, including real process-crash tests. The active R1 gate extends this baseline.
 - **I07 evidence:** read-only observer, signed execution and observation records, evidence export and reconcile, and the standalone TypeScript verifier and CLI; see [docs/evidence.md](docs/evidence.md).
 - **I08 demo:** `scripts/demo` runs the flagship, stale-supplier, lost-response and agent-injection scenarios from a clean state; see [docs/quickstart.md](docs/quickstart.md). `scripts/ci` also writes the 31-case regression report to `.out/sprint-day4-report.md`.
-- **SDK:** `packages/sdk` is a typed client for the R0 and R1 HTTP APIs, with timeouts and contract-aware retries; see [packages/sdk/README.md](packages/sdk/README.md). 
+- **SDK:** `packages/sdk` is a typed client for the R0 and R1 HTTP APIs, with timeouts and contract-aware retries; see [packages/sdk/README.md](packages/sdk/README.md).
 - **MCP adapter:** `adapters/mcp` is a thin stdio MCP server forwarding authenticated calls through the SDK; the service enforces assigned-actor execution and ADR-002 read access; see [adapters/mcp/README.md](adapters/mcp/README.md).
 - **Evidence replay:** replay a recorded execution trace and verify its signed evidence in your browser; see [demo/README.md](demo/README.md).
 - **Acceptance reporting:** the active `r1-engine` gate is defined in [ci/required.json](ci/required.json). It requires 527 test identities across seven phases. The separate real-Odoo gate runs external execution and recovery scenarios. Required identities, executed assertions and independent QA cases are different counts; report them separately.
@@ -124,3 +124,5 @@ docs/                public technical docs, ADRs and contracts
 
 ## Licence
 Steelmatter is distributed under the unmodified [Apache License 2.0](LICENSE), [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md). Names and marks are governed by Apache-2.0 section 6.
+
+For Odoo 18, the [purchasing coverage guide](docs/odoo-purchasing-coverage.md) describes how to inventory access on a clone and test protected orders on a separate enforcement installation.

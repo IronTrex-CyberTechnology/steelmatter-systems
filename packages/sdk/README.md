@@ -5,8 +5,7 @@ Typed TypeScript client for the Steelmatter R0 procurement reference API
 dependencies and uses the platform `fetch`. Not yet published to npm
 (`"private": true`).
 
-Simulation with synthetic data only. The SDK adds no behaviour of its own:
-every decision (identity, allowance, permits, admission) is the server's.
+Use `admitOperation` for the synthetic R0 destination and `dispatchOperation` for a protected R1 purchase in the Odoo sandbox. The server enforces identity, spending limits, approvals and admission.
 
 ## Install (local)
 ```bash

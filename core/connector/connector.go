@@ -1,7 +1,6 @@
-// Package connector defines how destination adapters execute, locate and fence operations.
-// The engine owns operation state and every
-// allowance move; a connector only reports destination facts and never
-// writes to Steelmatter's ledger.
+// Package connector defines the interface between the engine and a destination.
+// The engine owns operation state and all allowance changes. A connector reports
+// destination facts and never writes to the ledger.
 //
 // The rule every implementation must keep: a timeout, lost reply, ambiguous
 // error or plain "not found" is never proof that no order exists. Only a

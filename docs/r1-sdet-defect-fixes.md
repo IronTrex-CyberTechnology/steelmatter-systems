@@ -1,4 +1,4 @@
-# R1 engine fixes for the SDET defect report (29 Oct 2026)
+# R1 purchasing and recovery regressions
 
 The R1 QA defect report tested `2ec2d8a`. This change fixes the engine-side
 findings that need no owner decision. Each fix has a regression test named after

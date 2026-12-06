@@ -43,3 +43,18 @@ The release bundle includes a `COMMIT` file, `MANIFEST.sha256`, `SHA256SUMS` and
 The old R0-only descriptions and accepted aggregator limitations are superseded for this candidate. Current aggregator regression checks cover stale, duplicate, missing, skipped and failed results. Do not reuse or concatenate old phase outputs as release evidence.
 
 Follow [the quickstart](docs/quickstart.md), [R1 decisions](docs/r1-decisions.md), and [recovery operations](docs/r1-recovery-operations.md). QA-owner approval and release-owner approval remain separate records tied to the final candidate.
+
+## Approval withdrawal at dispatch
+
+Earlier R1 revisions could accept a purchase after an approver withdrew approval. A permit issued before withdrawal was sufficient to reach dispatch. This revision rechecks approval inside the transaction that commits dispatch.
+
+| Which transaction commits first? | Result |
+|---|---|
+| Withdrawal | Dispatch returns HTTP 403. Odoo creates zero orders. An outstanding reservation follows its normal expiry and release rules. |
+| Dispatch | A later withdrawal returns HTTP 409. Steelmatter tracks the admitted operation through settlement or recovery. In the tested successful purchase, Odoo recorded exactly one order. |
+
+For an evaluation that relies on withdrawal, use the corrected engine and repeat both cases on the target installation before enabling the protected route. The [2 November Odoo CI run](https://github.com/IronTrex-CyberTechnology/steelmatter-systems/actions/runs/41380213055) covers the correction on source `8240c95`. Its [clean-install and bundle checks](https://github.com/IronTrex-CyberTechnology/steelmatter-systems/actions/runs/41380307758) cover the same revision. Each release archive identifies its own source commit and file checksums.
+
+## Purchasing access
+
+Install `steelmatter_coverage` on a clone to inventory purchasing routes, rights and known bypasses. It takes a configuration snapshot on request and installs no purchase-write hooks. On a separate enforcement installation, a designated manual buyer can create, edit and confirm ordinary orders. The guard prevents that buyer from changing a protected order or moving its lines. [Installation and coverage guide](docs/odoo-purchasing-coverage.md)

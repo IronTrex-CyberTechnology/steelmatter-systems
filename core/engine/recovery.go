@@ -903,7 +903,7 @@ func (e *Engine) TryResume(ctx context.Context, c connector.Connector) (*GateRep
 			}
 		}
 		if _, ok := v.intents[k]; !ok {
-			anchorBehind = append(anchorBehind, k[1]+": the anchor lacks this operation; Aakhil must confirm the anchor repair")
+			anchorBehind = append(anchorBehind, k[1]+": operation missing from the recovery anchor. Confirmation by an authorised repair operator is required")
 		}
 	}
 	add("NONE_PENDING_OR_UNRESOLVED", unsettled)

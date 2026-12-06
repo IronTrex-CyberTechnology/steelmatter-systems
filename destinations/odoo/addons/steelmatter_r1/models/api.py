@@ -63,6 +63,9 @@ CONFIRMED_ODOO_STATES = ("purchase", "done")
 def reported_state(po):
     return STATE_CONFIRMED if po.state in CONFIRMED_ODOO_STATES else po.state
 
+# The current Go connector recognises REFUSED_OUT_OF_SCOPE and requires proof
+# of a durable block with no prior create before releasing the hold.
+# The following integration note describes the earlier D1 v1.3 behaviour.
 # Structured refusal for an action outside the configured scope (mapping
 # missing, other currency, approval not one step, amount not the sum of the
 # lines). Decided before CREATE_INTENT and written with a BLOCK, so it can

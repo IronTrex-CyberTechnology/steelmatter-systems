@@ -1,4 +1,4 @@
-# R1 owner decisions of 29 Oct 2026: engine implementation
+# R1 purchasing and recovery rules
 
 The eleven R1 decisions, as implemented in the engine on top of `4f5f9a4`
 (the D1 v1.4 module and connector). Decision 1 includes tax support and
@@ -19,7 +19,7 @@ tests that pin it. Odoo-side behaviour is listed for context.
 | 10 | Release scope | `STEELMATTER_OBSERVE_ONLY=true` runs R1 without purchasing: dispatch is refused (`OBSERVE_ONLY`), an operation dispatched earlier is only looked up (never fenced, C-07), and the observer, coverage, restore check and recovery keep running. R1 purchases go through HTTP and the TypeScript SDK. The Odoo module installs on a fresh database (`destinations/odoo/sandbox/up`). MCP purchase creation is excluded from R1, below. | `TestR1ObserveOnlyNeverPurchases` |
 | 11 | Evidence | Operation history is permanent: dispatches, anchor records (hash-chained, append-only) and approvals are never deleted or rewritten. Signed permits in the anchor's engine stream are readable only by the engine's recovery identity; the module and the anchor observer cannot read them. T34 results are recorded as Odoo-specific (the destination journal and `CREATE_DONE` record are Odoo module features). | `TestAnchorRoleSeparation`, `TestR1OdooEndToEnd` (T34 case E) |
 
-## Owner decisions of 30 Oct 2026 (SDET points and recovery rules)
+## Deployment and restore controls
 
 | Point | Decision | Engine behaviour now | Tests |
 |---|---|---|---|
@@ -31,7 +31,7 @@ tests that pin it. Odoo-side behaviour is listed for context.
 | Recovery rule 7 | Automatic superseding only when proven never dispatched or executed | Reconciliation supersedes a conflicting issuer change (a re-created instruction or an amended revision) only when it has no dispatch in any status, no consumed permit, no committed revision, no synthetic operation and no dispatch intent in the recovery anchor. Its rows stay as history, its open reservation is released and an outbox event records the replacement. Otherwise recovery stops with `CONFLICT_SPENT` for operator review: nothing is superseded, released or sent, held and committed amounts stay as they are, and the gate stays closed. Recovery never creates another purchase and never issues a usable permit: rebuilt permits are consumed in the same transaction and mandates are not changed. | `TestRT0EESEC01RecreatedInstructionIsSuperseded`, `TestRT0EESEC01AmendedInstructionIsRestored`, `TestRT0EESEC02BackupBeforeAmendmentIsReconciled`, `TestRT0EESEC01DispatchedConflictStopsForReview` |
 | Clock skew | The 2-second limit also applies to the recovery anchor | Readiness fails and new execution (dispatch, and creates from settle) is blocked when the engine and anchor clocks differ by more than 2 s or the anchor clock cannot be read. A measured excess also turns writes off, the restore check reports `CLOCK_SKEW`, and the resume gate checks `CLOCKS_AGREE` with the full recovery verification before writes resume. | `TestR1AnchorClockLimit` |
 
-## New configuration
+## Configuration
 
 | Setting | Meaning |
 |---|---|
@@ -50,8 +50,7 @@ BLOCK) applies to new anchors automatically; upgrade an existing one once with
   The returned action may carry `amount_untaxed_minor`, `tax_minor` and
   `delivery_revision`.
 - New error code `DELIVERY_REVISION_STALE` (409); new deny reasons
-  `APPROVAL_REQUIRED` and `APPROVAL_STALE`, which admission and dispatch also
-  return as error codes with HTTP 403.
+  `APPROVAL_REQUIRED` and `APPROVAL_STALE`.
 - New endpoint `POST /v1/instructions/{instruction_id}/approvals`
   (`recordApproval` in the SDK).
 - `prepareRepair` accepts `ANCHOR_REPAIR`; RELEASE can be refused with 403
@@ -59,7 +58,7 @@ BLOCK) applies to new anchors automatically; upgrade an existing one once with
 - `confirmAnchorRepair` takes `{repair_id}` instead of `{evidence_ref}` and
   returns `repair_id`.
 
-## Limitations (decision 7) and excluded scope (decision 10)
+## Trust boundaries and deployment limits
 
 - **Database owner.** A database owner or superuser can change or delete
   any engine row, including dispatch history; the anchor's hash chain and
