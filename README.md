@@ -5,6 +5,27 @@
 **Open source · Apache-2.0.** Run the R1 engine, TypeScript SDK, MCP adapter, recovery tools and offline evidence verifier. [Start the quickstart](docs/quickstart.md).
 **IronTrex Enterprise.** Bring a workflow to IronTrex for connector integration, staging qualification, managed deployment and ongoing recovery support. [Discuss a deployment](https://www.irontrex.com/steelmatter?interest=enterprise#evaluation-request).
 
+## Try it: connect a service you control
+
+The fastest way to see the controls work is the service-restart developer preview. It needs Go, Node and PostgreSQL (pinned in [versions.env](versions.env)); it needs no Odoo, and nothing under `core/` is edited.
+
+```bash
+export STEELMATTER_ADMIN_URL='postgres://USER@localhost:5432/postgres?sslmode=disable'   # or run scripts/dev-postgres
+(cd packages/verifier && npm ci --ignore-scripts)
+scripts/restart-quickstart
+```
+
+The script starts Steelmatter, a disposable restart destination and a small service, then drives three scenarios and audits the signed evidence offline. Restarts are counted from a log the service writes itself, not from anything Steelmatter stores. Measured on this build, with the bundled service and with a second service kept outside the repository:
+
+| What the agent did | Restarts counted by the service |
+| --- | --- |
+| Changed the approved target (another region, another service) after approval | **0**: both submissions were refused |
+| Sent the approved restart, lost the reply, then retried | **exactly 1**: the operation stayed `UNRESOLVED` until the destination could be read, then `COMMITTED` |
+
+`steelmatter-verify audit` exits 0 for the committed restart and 1 for an operation whose outcome is still unknown. The `steelmatter-ci` check repeats the run against a second service on every change. To use a service of your own, and for the limits of this preview, see [docs/service-restart-quickstart.md](docs/service-restart-quickstart.md) and the [release notes](RELEASE_NOTES.md).
+
+Purchasing remains the business example: the R1 reference runs the same controls against Odoo 18 purchase orders, where an approval binds exact order terms, agents share a spending limit and a lost reply resolves to a single order. Start with the [purchasing quickstart](docs/quickstart.md).
+
 ## Module 1 · Protected Agent Actions
 
 **What happens when the release agent loses the deploy response?** In the deployment sandbox, the team approves revision A for a specific service. The agent submits revision B and Steelmatter refuses it before dispatch. It then deploys A, but the reply is lost. The rollout slot stays reserved. Steelmatter checks the running revision and rollout count at the destination, confirms that A ran once, and releases the slot once. The operator can see which revision was approved, which ran, and what evidence closed the operation.
@@ -66,16 +87,6 @@ export STEELMATTER_TEST_ADMIN_URL="$STEELMATTER_ADMIN_URL"
 scripts/ci                              # all test phases, aggregate gate and acceptance report
 ```
 No local PostgreSQL? With Docker running, `scripts/dev-postgres` starts the pinned image and prints the URL to export.
-
-### Connect your own service (developer preview)
-[docs/service-restart-quickstart.md](docs/service-restart-quickstart.md) connects a service you control through the `service.restart` action kind: no Odoo, no purchase-order fields and no changes under `core/`.
-```bash
-export STEELMATTER_ADMIN_URL='postgres://USER@localhost:5432/postgres?sslmode=disable'
-(cd packages/verifier && npm ci --ignore-scripts)
-scripts/restart-quickstart                                                                         # the bundled hello-service
-SMRESTART_SERVICES_DIR=~/my-services RESTART_SERVICE=billing-worker scripts/restart-quickstart     # an executable of your own
-```
-It shows that a changed target restarts nothing, that a restart whose reply is lost happens exactly once (counted from the service's own start log), that an operation whose outcome cannot be read stays unresolved with its capacity held, and it audits the signed evidence offline with `steelmatter-verify audit`.
 
 The admin URL needs `CREATEDB` and `CREATEROLE`. Each integration test creates its own database (`sm_test_<random>`) plus executor and observer login roles, then drops them. Set `STEELMATTER_TEST_KEEP_DB=1` to keep the database for inspection.
 
