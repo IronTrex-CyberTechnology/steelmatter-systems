@@ -361,6 +361,7 @@ schemas/schemas.go
 scripts/bootstrap
 scripts/check-export
 scripts/ci
+scripts/ci-go-test-exec
 scripts/demo
 scripts/dev-postgres
 scripts/env-check
