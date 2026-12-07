@@ -48,8 +48,11 @@ repository, under the name you want Steelmatter to know it by. It must:
    each time it starts. That file is your service's own record.
 
 It is started with `SMRESTART_SERVICE` and `SMRESTART_REGION` in its
-environment, once per region (the quickstart uses `east` and `west`). A
-complete example:
+environment, once per region (the quickstart uses `east` and `west`). It
+does not inherit the destination's tokens or database URLs, or any
+Steelmatter setting: besides those two it gets only `PATH`, `HOME`,
+`TMPDIR`, `LANG`, `LC_ALL`, `TZ`, `SMRESTART_SERVICES_DIR` and
+`SMRESTART_EVIDENCE_DIR`. A complete example:
 
 ```bash
 mkdir -p ~/my-services

@@ -37,6 +37,11 @@ holds production data or a Steelmatter credential.
   key or database credential. Its own database login is the only credential
   it has, besides the anchor destination-writer URL for the restore-proof
   record.
+- A supervised service inherits none of these. It is started with
+  `SMRESTART_SERVICE` and `SMRESTART_REGION` and, from smrestartd's own
+  environment, only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`,
+  `SMRESTART_SERVICES_DIR` and `SMRESTART_EVIDENCE_DIR`: no token, no
+  database URL, no `SMRESTARTD_*` or `STEELMATTER_*` variable.
 
 ## Destination semantics (D1 v1.4, D5 v3)
 
@@ -53,7 +58,10 @@ healthy. Every refusal writes BLOCK before it answers. Then CREATE_INTENT
 is written, the process is restarted, the job row and journal entry commit
 together, and CREATE_DONE is written best-effort. A failed restart is a
 `created` job in state FAILED: it exists, it is not success, and the engine
-holds the exposure (MISMATCH) for an operator.
+holds the exposure (MISMATCH) for an operator. A create runs to its end
+whether or not the caller is still connected (bounded by its own one-minute
+limit), so an engine crash or a dropped connection never leaves a region
+stopped without a job.
 
 `sm_lookup` reports FOUND for a job (or for an erased job whose CREATE_DONE
 survives), FENCED for a tombstone, otherwise NOT_FOUND_NOW. `sm_fence`

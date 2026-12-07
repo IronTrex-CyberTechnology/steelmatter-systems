@@ -246,6 +246,7 @@ destinations/restart/restartd/schema.sql
 destinations/restart/restartd/server.go
 destinations/restart/restartd/store.go
 destinations/restart/restartd/supervisor.go
+destinations/restart/restartd/supervisor_test.go
 docs/adr/ADR-001-go-service.md
 docs/adr/ADR-002-authorised-readers.md
 docs/adr/ADR-003-evidence-temporal-linkage.md
@@ -394,6 +395,7 @@ tests/integration/m1_grants_test.go
 tests/integration/m1_policy_test.go
 tests/integration/m1_pools_test.go
 tests/integration/m1_readmodels_test.go
+tests/integration/m1_restart_qa_test.go
 tests/integration/m1_restart_test.go
 tests/integration/mcp_test.go
 tests/integration/quota_test.go

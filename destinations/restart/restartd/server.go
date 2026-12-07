@@ -20,10 +20,10 @@
 //     the Odoo module's contract (D1 v1.4, D5 v3).
 //
 // Identities: the executor token may create, fence, look up and ask for
-// readiness; the observer token may only look up, observe and list; the
-// admin token defines services and regions and injects operator events. A
-// transport failure after a request was sent is never reported as "not
-// sent": the job may have run.
+// readiness; the observer token may only look up, observe, list and read
+// the service and region revisions; the admin token defines services and
+// regions and injects operator events. A transport failure after a request
+// was sent is never reported as "not sent": the job may have run.
 package restartd
 
 import (
@@ -85,6 +85,11 @@ func New(cfg Config) (*Server, error) {
 	return &Server{cfg: cfg}, nil
 }
 
+// createTimeout bounds one sm_create independently of the caller: stopping
+// the old worker (up to 5 s), starting and health-checking the new one
+// (HealthTimeout, 10 s by default) and the database work around them.
+const createTimeout = time.Minute
+
 type identity int
 
 const (
@@ -132,8 +137,9 @@ func (s *Server) Handler() http.Handler {
 			}
 			out, err := fn(r.Context(), body)
 			if err != nil {
+				// The error text (SQL, Go types, paths) stays in the log.
 				s.cfg.Log.Error("restartd", "method", method, "err", err)
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "DESTINATION_ERROR", "detail": err.Error()})
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "DESTINATION_ERROR"})
 				return
 			}
 			writeJSON(w, http.StatusOK, out)
@@ -145,8 +151,8 @@ func (s *Server) Handler() http.Handler {
 	route("sm_readiness", []identity{executor}, s.readiness)
 	route("sm_observe", []identity{observer}, s.observe)
 	route("sm_list_since", []identity{observer}, s.listSince)
-	route("sm_service", []identity{executor, observer}, s.service)
-	route("sm_region", []identity{executor, observer}, s.region)
+	route("sm_service", []identity{observer}, s.service)
+	route("sm_region", []identity{observer}, s.region)
 	route("admin_define_service", []identity{admin}, s.adminDefineService)
 	route("admin_set_serving", []identity{admin}, s.adminSetServing)
 	route("admin_bump_revision", []identity{admin}, s.adminBumpRevision)
@@ -398,6 +404,13 @@ func (s *Server) create(ctx context.Context, body json.RawMessage) (any, error) 
 	if err := json.Unmarshal(body, &req); err != nil || req.OpRef == "" {
 		return connector.Result{OpRef: req.OpRef, Call: "execute", Outcome: connector.RefusedOutOfScope, Reason: "BAD_REQUEST"}, nil
 	}
+	// The destination decides and records a create on its own: once the
+	// restart has begun, the caller going away (engine crash, shutdown, a
+	// dropped connection) must not abort it half way, which would stop the
+	// old process, kill the new one and roll back the job. A failed restart
+	// is still a recorded job in state FAILED.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+	defer cancel()
 	var out connector.Result
 	err := s.inTx(ctx, req.OpRef, func(tx pgx.Tx) error {
 		head, _, err := s.head(ctx, tx)

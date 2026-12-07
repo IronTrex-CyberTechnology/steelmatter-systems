@@ -238,7 +238,10 @@ func TestOpenAPISchemasAreClosed(t *testing.T) {
 				}
 			}
 			for k, c := range n {
-				if k == "examples" || k == "example" {
+				// An if subschema is a predicate on an object the enclosing
+				// schema already closes, not a shape of its own: closing it
+				// would make it match nothing and its then never apply.
+				if k == "examples" || k == "example" || k == "if" {
 					continue
 				}
 				walk(path+"/"+k, c)

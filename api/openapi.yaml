@@ -2409,7 +2409,14 @@ components:
       type: object
       additionalProperties: false
       description: The readable material action (Module 1 §5A). The digest is supporting evidence, not the explanation.
-      required: [kind, operation, supplier_id, supplier_revision, delivery_id, currency, lines, amount_minor]
+      required: [kind, operation, currency, lines, amount_minor]
+      allOf:
+        - description: A purchase names its supplier and delivery location.
+          if: { required: [kind], properties: { kind: { const: purchase_order.issue } } }
+          then: { required: [supplier_id, supplier_revision, delivery_id] }
+        - description: A service.restart carries its material under restart and has no supplier or delivery location.
+          if: { required: [kind], properties: { kind: { const: service.restart } } }
+          then: { required: [restart] }
       properties:
         kind: { $ref: '#/components/schemas/ActionKindID' }
         restart:
@@ -2478,7 +2485,7 @@ components:
         status: { type: string, enum: [OPEN, COMMITTED, SUPERSEDED] }
         material: { $ref: '#/components/schemas/MaterialView' }
         currency: { type: string, enum: [INR] }
-        amount_minor: { $ref: '#/components/schemas/PositiveInteger' }
+        amount_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
         approval: { $ref: '#/components/schemas/ApprovalObligation' }
         latest_decision: { $ref: '#/components/schemas/DecisionView' }
         reservation: { $ref: '#/components/schemas/ReservationView' }
@@ -2529,7 +2536,7 @@ components:
       required: [state, amount_minor, unit]
       properties:
         state: { type: string, enum: [HELD, CONSUMED, RELEASED] }
-        amount_minor: { $ref: '#/components/schemas/PositiveInteger' }
+        amount_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
         unit: { type: string, enum: [INR] }
         committed_minor:
           allOf: [{ $ref: '#/components/schemas/NonNegativeInteger' }]
@@ -2738,7 +2745,7 @@ components:
         flag:
           type: string
           enum: [ORDER_MISSING_AFTER_RESTORE, ORDER_DELETED_AT_DESTINATION, ORDER_CHANGED_AT_DESTINATION]
-        amount_minor: { $ref: '#/components/schemas/PositiveInteger' }
+        amount_minor: { $ref: '#/components/schemas/NonNegativeInteger' }
         created_at: { $ref: '#/components/schemas/Timestamp' }
     DispatchList:
       type: object

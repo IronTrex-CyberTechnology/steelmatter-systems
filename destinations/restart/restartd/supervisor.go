@@ -69,9 +69,29 @@ func (s *Supervisor) Start(ctx context.Context, service, region string) (pid, po
 	return w.pid, w.port, nil
 }
 
+// workerEnvPassthrough lists the only parent variables a worker receives,
+// besides its own identity (SMRESTART_SERVICE, SMRESTART_REGION): what a
+// process needs to run, and the quickstart's service directory and
+// evidence directory. Everything else, in particular the destination's
+// tokens and database URLs (SMRESTARTD_*) and any Steelmatter setting
+// (STEELMATTER_*), stays with smrestartd: a supervised service must not be
+// able to act as the destination or reach its databases.
+var workerEnvPassthrough = []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "SMRESTART_SERVICES_DIR", "SMRESTART_EVIDENCE_DIR"}
+
+func workerEnv(service, region string) []string {
+	env := make([]string, 0, len(workerEnvPassthrough)+2)
+	for _, name := range workerEnvPassthrough {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	return append(env, "SMRESTART_SERVICE="+service, "SMRESTART_REGION="+region)
+}
+
 // spawn runs under w.mu.
 func (s *Supervisor) spawn(ctx context.Context, w *worker) error {
 	cmd := exec.Command(s.Bin, "worker", "-service", w.service, "-region", w.region)
+	cmd.Env = workerEnv(w.service, w.region)
 	cmd.Stderr = s.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -222,7 +242,10 @@ func (s *Supervisor) Restart(ctx context.Context, service, region string) (Resta
 		<-w.done
 	}
 	w.cmd = nil
-	if err := s.spawn(ctx, w); err != nil {
+	// The old process is gone: from here the restart finishes (or fails on
+	// its own HealthTimeout) whether or not the caller is still waiting.
+	// Abandoning it would leave the region with no worker and no record.
+	if err := s.spawn(context.WithoutCancel(ctx), w); err != nil {
 		return res, err
 	}
 	res.NewPID, res.Healthy, res.Took = w.pid, true, time.Since(start)
