@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -103,7 +104,10 @@ func (e *Engine) settle(ctx context.Context, tenant, opRef string, c connector.C
 	var res connector.Result
 	// Never send an action without its delivery address revision: the
 	// destination could not check the address (29 Oct 2026).
-	send := d.status == DispatchPending && writes && d.mandateLive && !observeOnly && d.m.LocationRevision != nil
+	// A PENDING operation whose send already started (its sender died or
+	// failed before recording the reply) may be at the destination: it is
+	// reconciled by lookup on its op_ref, never sent again (RT-QA-F01).
+	send := d.status == DispatchPending && !d.sendStarted && writes && d.mandateLive && !observeOnly && d.m.LocationRevision != nil
 	// Wave 2 last-write guard (lastWriteGuard). Under a drift policy an
 	// operation whose send may already have left is never sent again: it is
 	// reconciled by lookup on its op_ref below, and fenced only on proof of
@@ -141,7 +145,7 @@ func (e *Engine) settle(ctx context.Context, tenant, opRef string, c connector.C
 		if send, err = e.sendStillPermitted(ctx, d); err != nil {
 			return nil, false, err
 		}
-		if guarded && !send && d.sendRaced {
+		if !send && d.sendRaced {
 			// Another settler holds the send: at most one request leaves,
 			// and its outcome is reconciled by op_ref, not repeated here.
 			r, gerr := e.GetDispatch(ctx, tenant, opRef)
@@ -164,6 +168,14 @@ func (e *Engine) settle(ctx context.Context, tenant, opRef string, c connector.C
 				// Observe-only never writes to the destination, not even a
 				// fence (30 Oct 2026): the amount stays held until a
 				// deployment with write authority fences it.
+				r, gerr := e.GetDispatch(ctx, tenant, opRef)
+				return r, false, gerr
+			}
+			if d.status == DispatchPending && d.sendStarted && d.sendAge < e.sendGrace() {
+				// Another settler's create may still be on the wire: a fence
+				// now would cancel an authorised action that is about to
+				// arrive. Report the stored state; the sender records its
+				// reply, or a later settle fences once the send is stale.
 				r, gerr := e.GetDispatch(ctx, tenant, opRef)
 				return r, false, gerr
 			}
@@ -220,10 +232,26 @@ type dispatchRow struct {
 	// lastWrite is the last-write guard's state for this settle (nil
 	// without a guard).
 	lastWrite any
-	// sendRaced: under a drift policy, another settler started this
-	// operation's send first; this settle sends nothing and reports the
-	// stored state.
+	// sendRaced: another settler started this operation's send first; this
+	// settle sends nothing and reports the stored state.
 	sendRaced bool
+	// sendStarted: the row carries OutcomeSendStarted, so a send may have
+	// left; the operation is reconciled by lookup, never sent again.
+	sendStarted bool
+	// sendAge is how long ago the row last changed (for a started send,
+	// when the send started).
+	sendAge time.Duration
+}
+
+// DefaultSendGrace is Config.SendGrace when unset: longer than any
+// connector's request timeout.
+const DefaultSendGrace = 2 * time.Minute
+
+func (e *Engine) sendGrace() time.Duration {
+	if e.Cfg.SendGrace > 0 {
+		return e.Cfg.SendGrace
+	}
+	return DefaultSendGrace
 }
 
 // lastWriteGuard is the Wave 2 last-write-path guard: operator-named
@@ -372,19 +400,17 @@ func (e *Engine) sendStillPermitted(ctx context.Context, d *dispatchRow) (bool, 
 		// called. From here on the row no longer proves "never sent". The
 		// update takes the row lock, so it serialises with a settler that is
 		// recording a release of the same operation as unsent.
+		// Exactly one settler starts the send, on every route: a concurrent
+		// settler of the same operation finds the marker set and stops here
+		// (RT-QA-F01; before, only a drift policy made this exclusive).
 		marker := `UPDATE steelmatter.dispatches SET last_outcome = $3, updated_at = clock_timestamp()
-			WHERE tenant_id = $1 AND op_ref = $2 AND status = $4`
-		if guarded {
-			// Under a drift policy exactly one settler starts the send; a
-			// concurrent settler of the same operation stops here.
-			marker += ` AND COALESCE(last_outcome, '') <> $3`
-		}
+			WHERE tenant_id = $1 AND op_ref = $2 AND status = $4 AND COALESCE(last_outcome, '') <> $3`
 		tag, err := tx.Exec(ctx, marker, d.tenant, d.opRef, OutcomeSendStarted, DispatchPending)
 		if err != nil {
 			return err
 		}
 		permitted = tag.RowsAffected() == 1
-		d.sendRaced = !permitted && guarded
+		d.sendRaced = !permitted
 		return nil
 	})
 	return permitted, classify(err)
@@ -418,18 +444,21 @@ func (e *Engine) loadDispatchForSettle(ctx context.Context, tenant, opRef string
 	d := dispatchRow{tenant: tenant, opRef: opRef}
 	var canonical []byte
 	var mandateKind string
+	var sendAgeSeconds float64
 	err := e.Pool.QueryRow(ctx, `SELECT d.mandate_id, d.company_ref, d.permit_digest, d.status, d.amount_minor, COALESCE(d.destination_seq, 0), d.action_canonical,
 		m.status = 'ACTIVE' AND m.control_epoch = d.control_epoch AND clock_timestamp() < m.expires_at,
-		convert_from(m.payload_canonical, 'UTF8')::jsonb->>'operation', COALESCE(d.last_outcome, '') = $3
+		convert_from(m.payload_canonical, 'UTF8')::jsonb->>'operation', COALESCE(d.last_outcome, '') = $3, COALESCE(d.last_outcome, '') = $4,
+		EXTRACT(EPOCH FROM clock_timestamp() - d.updated_at)::float8
 		FROM steelmatter.dispatches d JOIN steelmatter.mandates m ON m.tenant_id = d.tenant_id AND m.mandate_id = d.mandate_id
-		WHERE d.tenant_id = $1 AND d.op_ref = $2`, tenant, opRef, OutcomeQueued).
-		Scan(&d.mandateID, &d.companyRef, &d.permitDigest, &d.status, &d.amount, &d.destSeq, &canonical, &d.mandateLive, &mandateKind, &d.queuedUnsent)
+		WHERE d.tenant_id = $1 AND d.op_ref = $2`, tenant, opRef, OutcomeQueued, OutcomeSendStarted).
+		Scan(&d.mandateID, &d.companyRef, &d.permitDigest, &d.status, &d.amount, &d.destSeq, &canonical, &d.mandateLive, &mandateKind, &d.queuedUnsent, &d.sendStarted, &sendAgeSeconds)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, classify(err)
 	}
+	d.sendAge = time.Duration(sendAgeSeconds * float64(time.Second))
 	if err := d.load(canonical); err != nil {
 		return nil, fmt.Errorf("dispatch %s: %w", opRef, err)
 	}

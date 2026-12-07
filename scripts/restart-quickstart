@@ -87,6 +87,7 @@ wait_for() { # name url pid log
 log "starting the restart destination (smrestartd) on $DEST; it starts your service through examples/service-restart/worker"
 SMRESTARTD_DATABASE_URL="$SMRESTARTD_DATABASE_URL" SMRESTARTD_ANCHOR_DEST_URL="$STEELMATTER_ANCHOR_DEST_URL" SMRESTARTD_DESTINATION="$COMPANY" \
 SMRESTARTD_EXECUTOR_TOKEN="$EXEC_TOKEN" SMRESTARTD_OBSERVER_TOKEN="$OBS_TOKEN" SMRESTARTD_ADMIN_TOKEN="$ADMIN_TOKEN" \
+SMRESTARTD_SHARED_WORKER_USER=local-demo-only \
 SMRESTARTD_HTTP_ADDR="127.0.0.1:$DEST_PORT" SMRESTARTD_WORKER_BIN="$ROOT/examples/service-restart/worker" \
 SMRESTART_SERVICES_DIR="${SMRESTART_SERVICES_DIR:-}" SMRESTART_EVIDENCE_DIR="$DIR/service-evidence" \
   "$DIR/bin/smrestartd" serve >"$DIR/restartd.log" 2>&1 &

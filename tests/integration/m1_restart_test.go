@@ -73,6 +73,7 @@ type restartLab struct {
 	db     *restartd.Database
 	pool   *pgxpool.Pool
 	sup    *restartd.Supervisor
+	srv    *restartd.Server
 	dest   *httptest.Server
 	proxy  *lossproxy.Proxy
 	via    *httptest.Server
@@ -118,6 +119,7 @@ func withRestartDestination(t *testing.T, e *env) *restartLab {
 	if err != nil {
 		t.Fatal(err)
 	}
+	lab.srv = srv
 	lab.dest = httptest.NewServer(srv.Handler())
 	t.Cleanup(lab.dest.Close)
 	lab.proxy, err = lossproxy.New(lab.dest.URL)

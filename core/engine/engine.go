@@ -62,6 +62,12 @@ type Config struct {
 	// that is between its anchor append and its engine commit is never
 	// mistaken for a restore.
 	RestoreGrace time.Duration
+	// SendGrace is how long after its send started a PENDING operation is
+	// presumed still on the wire: within it a settler that finds nothing at
+	// the destination neither sends nor fences (the sender's create may be
+	// about to arrive). It must exceed the connector's request timeout.
+	// Zero means DefaultSendGrace.
+	SendGrace time.Duration
 	// ConsistencyWindow is the destination's declared minimum
 	// read-after-write consistency window for this route (Gate 0, G0-3):
 	// how long after a request was handed off a reading of the destination
@@ -151,6 +157,7 @@ func DefaultConfig() Config {
 		MaxAttempts:  3,
 		RecoveryAge:  10 * time.Second,
 		RestoreGrace: time.Minute,
+		SendGrace:    DefaultSendGrace,
 		Version:      "dev",
 		CompanyRef:   "synthetic-company",
 	}

@@ -412,6 +412,7 @@ func (s *Server) create(ctx context.Context, body json.RawMessage) (any, error) 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
 	defer cancel()
 	var out connector.Result
+	var started *startedJob
 	err := s.inTx(ctx, req.OpRef, func(tx pgx.Tx) error {
 		head, _, err := s.head(ctx, tx)
 		if err != nil {
@@ -485,41 +486,123 @@ func (s *Server) create(ctx context.Context, body json.RawMessage) (any, error) 
 			out = unavailable(req.OpRef, "execute", "ANCHOR_UNAVAILABLE")
 			return nil
 		}
+		// Recorded before the process is touched (RT-SDET-F01): a RUNNING
+		// job commits here, so from the moment a restart can happen the
+		// destination says it was started. Its outcome is written after the
+		// restart, retried until the database takes it.
 		a := sc.action
-		jobID := fmt.Sprintf("job-%s", strings.TrimPrefix(req.OpRef, "op-"))
-		rec := actionkind.RestartObserved{Service: a.Service, ServiceRevision: sc.serviceRev, Region: a.Region, RegionRevision: sc.regionRev,
-			Environment: sc.environment, JobID: jobID, State: "FAILED"}
-		res, rerr := s.cfg.Supervisor.Restart(ctx, a.Service, a.Region)
-		rec.OldPID, rec.NewPID = int64(res.OldPID), int64(res.NewPID)
-		if rerr == nil {
-			rec.State, rec.Healthy = actionkind.RestartSucceeded, res.Healthy
-		} else {
-			s.cfg.Log.Error("restart failed", "op_ref", req.OpRef, "service", a.Service, "region", a.Region, "err", rerr)
-		}
-		recJSON, _ := json.Marshal(rec)
-		seq, err := s.nextSeq(ctx, tx, req.OpRef, "created", jobID, map[string]any{"state": rec.State, "old_pid": rec.OldPID, "new_pid": rec.NewPID, "took_ms": res.Took.Milliseconds()})
+		started = &startedJob{opRef: req.OpRef, service: a.Service, region: a.Region,
+			rec: actionkind.RestartObserved{Service: a.Service, ServiceRevision: sc.serviceRev, Region: a.Region, RegionRevision: sc.regionRev,
+				Environment: sc.environment, JobID: fmt.Sprintf("job-%s", strings.TrimPrefix(req.OpRef, "op-")), State: actionkind.RestartRunning}}
+		recJSON, _ := json.Marshal(started.rec)
+		seq, err := s.nextSeq(ctx, tx, req.OpRef, "created", started.rec.JobID, map[string]any{"state": started.rec.State})
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO restartd.jobs (op_ref, state, job_id, permit_digest, company_ref, material, record, job_state, seq, finished_at)
-			VALUES ($1, 'created', $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, clock_timestamp())`,
-			req.OpRef, jobID, req.PermitDigest, req.CompanyRef, req.Material, recJSON, rec.State, seq); err != nil {
-			return err
-		}
-		row, err = s.loadJob(ctx, tx, req.OpRef)
+		_, err = tx.Exec(ctx, `INSERT INTO restartd.jobs (op_ref, state, job_id, permit_digest, company_ref, material, record, job_state, seq)
+			VALUES ($1, 'created', $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8)`,
+			req.OpRef, started.rec.JobID, req.PermitDigest, req.CompanyRef, req.Material, recJSON, started.rec.State, seq)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if started == nil {
+		return out, nil
+	}
+
+	res, rerr := s.cfg.Supervisor.Restart(ctx, started.service, started.region)
+	started.rec.OldPID, started.rec.NewPID = int64(res.OldPID), int64(res.NewPID)
+	started.rec.State = "FAILED"
+	if rerr == nil {
+		started.rec.State, started.rec.Healthy = actionkind.RestartSucceeded, res.Healthy
+	} else {
+		s.cfg.Log.Error("restart failed", "op_ref", started.opRef, "service", started.service, "region", started.region, "err", rerr)
+	}
+	if err := s.finish(ctx, started); err != nil {
+		// The restart happened (or failed) but its outcome is not written
+		// yet: keep trying in the background. Until then the job reads
+		// RUNNING, never "not executed", and the engine keeps its hold.
+		s.cfg.Log.Error("restart outcome not recorded yet; retrying", "op_ref", started.opRef, "state", started.rec.State, "err", err)
+		go s.finishLater(started)
+		return nil, err
+	}
+	err = s.inTx(ctx, started.opRef, func(tx pgx.Tx) error {
+		row, err := s.loadJob(ctx, tx, started.opRef)
 		if err != nil {
 			return err
 		}
-		if o := row.order(); o != nil {
-			_ = s.cfg.Proof.RecordCreateDone(ctx, req.OpRef, *o) // best-effort
-		}
-		out, err = s.result(ctx, tx, req.OpRef, "execute", connector.Created, row)
+		out, err = s.result(ctx, tx, started.opRef, "execute", connector.Created, row)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// startedJob is a restart whose RUNNING job is committed.
+type startedJob struct {
+	opRef, service, region string
+	rec                    actionkind.RestartObserved
+}
+
+// finish writes a started job's outcome and, best-effort, its CREATE_DONE.
+func (s *Server) finish(ctx context.Context, j *startedJob) error {
+	recJSON, _ := json.Marshal(j.rec)
+	tag, err := s.cfg.Pool.Exec(ctx, `UPDATE restartd.jobs SET record = $2::jsonb, job_state = $3, finished_at = clock_timestamp()
+		WHERE op_ref = $1 AND state = 'created' AND job_state = $4`, j.opRef, recJSON, j.rec.State, actionkind.RestartRunning)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 1 {
+		if row, lerr := s.readJob(ctx, j.opRef); lerr == nil {
+			if o := row.order(); o != nil {
+				_ = s.cfg.Proof.RecordCreateDone(ctx, j.opRef, *o) // best-effort
+			}
+		}
+	}
+	return nil
+}
+
+// finishLater retries finish until the database takes the outcome.
+func (s *Server) finishLater(j *startedJob) {
+	for wait := 500 * time.Millisecond; ; wait = min(2*wait, 10*time.Second) {
+		time.Sleep(wait)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := s.finish(ctx, j)
+		cancel()
+		if err == nil {
+			s.cfg.Log.Info("restart outcome recorded after a retry", "op_ref", j.opRef, "state", j.rec.State)
+			return
+		}
+	}
+}
+
+// readJob reads one job outside a lock.
+func (s *Server) readJob(ctx context.Context, opRef string) (*jobRow, error) {
+	var row *jobRow
+	err := pgx.BeginTxFunc(ctx, s.cfg.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var err error
+		row, err = s.loadJob(ctx, tx, opRef)
+		return err
+	})
+	return row, err
+}
+
+// FailInterrupted closes the RUNNING jobs a previous process left behind
+// (it stopped between starting a restart and recording its outcome): the
+// outcome is unknown, so the job is FAILED, never SUCCEEDED, and the engine
+// holds the operation for an operator. Call it once at start-up, before
+// serving.
+func (s *Server) FailInterrupted(ctx context.Context) (int64, error) {
+	tag, err := s.cfg.Pool.Exec(ctx, `UPDATE restartd.jobs SET job_state = 'FAILED', finished_at = clock_timestamp(),
+		record = jsonb_set(record, '{state}', '"FAILED"')
+		WHERE state = 'created' AND job_state = $1`, actionkind.RestartRunning)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 // inTx runs fn in one transaction holding the per-op_ref advisory lock.

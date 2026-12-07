@@ -10,6 +10,10 @@
 //	                       SMRESTARTD_EXECUTOR_TOKEN, SMRESTARTD_OBSERVER_TOKEN, SMRESTARTD_ADMIN_TOKEN
 //	                       SMRESTARTD_HTTP_ADDR        default 127.0.0.1:18080 (loopback only)
 //	                       SMRESTARTD_WORKER_BIN       the worker binary; default this executable
+//	                       SMRESTARTD_WORKER_USER      the separate account services run as (smrestartd must start as root)
+//	                       SMRESTARTD_SHARED_WORKER_USER=local-demo-only
+//	                                                   run services as smrestartd's own user instead; they can then read
+//	                                                   its tokens and keys, so this is for a laptop demo with your own services only
 //	smrestartd worker -service S -region R
 //	                     one real worker process: listens on a loopback port it prints as "port=N" and answers GET /healthz
 //	smrestartd db-init -name NAME   create the staging database (SMRESTARTD_ADMIN_URL: cluster admin URL) and print SMRESTARTD_DATABASE_URL
@@ -113,11 +117,20 @@ func serve() error {
 	defer anchorPool.Close()
 	sup := restartd.NewSupervisor(bin)
 	sup.Stderr = os.Stderr
+	if sup.Worker, err = workerUser(); err != nil {
+		return err
+	}
 	defer sup.Close()
 	srv, err := restartd.New(restartd.Config{Pool: pool, Proof: &anchor.DestStream{Pool: anchorPool, Destination: dest}, Destination: dest,
 		Supervisor: sup, Tokens: tokens, Log: slog.Default()})
 	if err != nil {
 		return err
+	}
+	// Restarts a previous process started but never recorded the outcome of.
+	if n, err := srv.FailInterrupted(ctx); err != nil {
+		return err
+	} else if n > 0 {
+		slog.Warn("restart jobs interrupted by an earlier stop recorded as FAILED", "jobs", n)
 	}
 	hs := &http.Server{Addr: addr, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	errc := make(chan error, 1)
@@ -130,6 +143,38 @@ func serve() error {
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return hs.Shutdown(sctx)
+	}
+}
+
+// sharedWorkerOptIn is the only value of SMRESTARTD_SHARED_WORKER_USER that
+// lets services run as smrestartd's own user.
+const sharedWorkerOptIn = "local-demo-only"
+
+// workerUser is the account supervised services run as. A service running
+// as smrestartd's own user can read its environment and key files and act
+// as the destination, so smrestartd refuses to serve that way unless the
+// operator says, in so many words, that this is a local demo.
+func workerUser() (*restartd.WorkerUser, error) {
+	name := os.Getenv("SMRESTARTD_WORKER_USER")
+	shared := os.Getenv("SMRESTARTD_SHARED_WORKER_USER")
+	switch {
+	case name != "" && shared != "":
+		return nil, errors.New("set SMRESTARTD_WORKER_USER or SMRESTARTD_SHARED_WORKER_USER, not both")
+	case name != "":
+		w, err := restartd.LookupWorkerUser(name)
+		if err != nil {
+			return nil, err
+		}
+		slog.Info("supervised services run as a separate user", "user", w.Name, "uid", w.UID)
+		return w, nil
+	case shared == sharedWorkerOptIn:
+		slog.Warn("supervised services run as smrestartd's own user and can read its tokens and keys; for a local demo with your own services only")
+		return nil, nil
+	case shared != "":
+		return nil, fmt.Errorf("SMRESTARTD_SHARED_WORKER_USER must be %q", sharedWorkerOptIn)
+	default:
+		return nil, errors.New("SMRESTARTD_WORKER_USER is required: supervised services must not run as smrestartd's own user " +
+			"(set SMRESTARTD_SHARED_WORKER_USER=" + sharedWorkerOptIn + " for a local demo with your own services)")
 	}
 }
 

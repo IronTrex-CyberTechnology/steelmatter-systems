@@ -23,7 +23,17 @@ const (
 	helperEnv      = "RESTARTD_TEST_HELPER"
 	helperOutEnv   = "RESTARTD_TEST_OUT"
 	helperDelayEnv = "RESTARTD_TEST_DELAY_MS"
+	// helperProbeEnv names a file the worker tries to read; the worker
+	// records, in <pid>.probe, what it could reach of its supervisor.
+	helperProbeEnv = "RESTARTD_TEST_PROBE"
 )
+
+// probeResult is what a supervised worker could reach of its supervisor.
+type probeResult struct {
+	ParentEnviron bool // read the supervisor's process environment
+	SecretFile    bool // read a 0600 file of the supervisor's user
+	SignalParent  bool // could signal the supervisor
+}
 
 func TestMain(m *testing.M) {
 	if os.Getenv(helperEnv) == "1" {
@@ -40,6 +50,19 @@ func helperWorker() int {
 	if err := os.WriteFile(filepath.Join(os.Getenv(helperOutEnv), strconv.Itoa(os.Getpid())+".env"), b, 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
+	}
+	if secret := os.Getenv(helperProbeEnv); secret != "" {
+		var r probeResult
+		_, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", os.Getppid()))
+		r.ParentEnviron = err == nil
+		_, err = os.ReadFile(secret)
+		r.SecretFile = err == nil
+		r.SignalParent = syscall.Kill(os.Getppid(), 0) == nil
+		b, _ := json.Marshal(r)
+		if err := os.WriteFile(filepath.Join(os.Getenv(helperOutEnv), strconv.Itoa(os.Getpid())+".probe"), b, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -59,6 +82,13 @@ func helperWorker() int {
 // started through a launcher that sets only the helper's own variables.
 func helperSupervisor(t *testing.T, delay time.Duration) (*Supervisor, string) {
 	t.Helper()
+	return helperSupervisorProbing(t, delay, "")
+}
+
+// helperSupervisorProbing is helperSupervisor with workers that try to read
+// probe (a file) and their supervisor's environment.
+func helperSupervisorProbing(t *testing.T, delay time.Duration, probe string) (*Supervisor, string) {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -69,8 +99,8 @@ func helperSupervisor(t *testing.T, delay time.Duration) (*Supervisor, string) {
 		t.Fatal(err)
 	}
 	launcher := filepath.Join(dir, "worker")
-	script := fmt.Sprintf("#!/bin/sh\nexec /usr/bin/env %s=1 %s=%q %s=%d %q -test.run='^$' \"$@\"\n",
-		helperEnv, helperOutEnv, out, helperDelayEnv, delay.Milliseconds(), self)
+	script := fmt.Sprintf("#!/bin/sh\nexec /usr/bin/env %s=1 %s=%q %s=%d %s=%q %q -test.run='^$' \"$@\"\n",
+		helperEnv, helperOutEnv, out, helperDelayEnv, delay.Milliseconds(), helperProbeEnv, probe, self)
 	if err := os.WriteFile(launcher, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -174,5 +204,38 @@ func TestRestartCompletesWhenTheCallerGoesAway(t *testing.T) {
 	h := s.Health(context.Background(), "svc-a", "east")
 	if !h.Running || !h.Healthy || h.PID == 0 || h.PID == oldPID || h.PID != res.NewPID {
 		t.Fatalf("region after restart: %+v (old pid %d, result %+v)", h, oldPID, res)
+	}
+}
+
+// RT-COORD-F01: a worker account must actually separate services from
+// smrestartd: never root, never smrestartd's own user or primary group.
+func TestWorkerUserRefusesAccountsThatDoNotSeparate(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		w        WorkerUser
+		uid, gid int
+		ok       bool
+	}{
+		{"root", WorkerUser{Name: "root"}, 0, 0, false},
+		{"own user", WorkerUser{Name: "me", UID: 501, GID: 600}, 501, 20, false},
+		{"own group", WorkerUser{Name: "svc", UID: 600, GID: 20}, 501, 20, false},
+		{"root group", WorkerUser{Name: "svc", UID: 600, GID: 0}, 0, 0, false},
+		{"separate, supervisor root", WorkerUser{Name: "svc", UID: 600, GID: 600}, 0, 0, true},
+		{"separate, supervisor unprivileged", WorkerUser{Name: "svc", UID: 600, GID: 600}, 501, 20, true},
+	} {
+		if err := c.w.check(c.uid, c.gid); (err == nil) != c.ok {
+			t.Errorf("%s: check = %v, want ok=%v", c.name, err, c.ok)
+		}
+	}
+}
+
+// RT-COORD-F01: a worker running as a separate user gets that user's home
+// and not smrestartd's temporary directory.
+func TestWorkerEnvUsesTheWorkerUsersHome(t *testing.T) {
+	t.Setenv("HOME", "/home/smrestartd")
+	t.Setenv("TMPDIR", "/home/smrestartd/tmp")
+	env := strings.Join(workerEnv("svc", "east", &WorkerUser{Name: "svc", UID: 600, GID: 600, Home: "/home/svc"}), "\n")
+	if !strings.Contains(env, "HOME=/home/svc\n") || strings.Contains(env, "smrestartd") {
+		t.Fatalf("worker env:\n%s", env)
 	}
 }

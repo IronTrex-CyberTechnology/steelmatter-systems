@@ -12,19 +12,142 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/actionkind"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector/restart"
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/engine"
 )
 
 // Regressions for the independent QA of the service-restart preview
 // (pull request 24): PR24-D02, D03, D05 and D06. PR24-D01 is covered at the
 // supervisor (destinations/restart/restartd/supervisor_test.go).
+
+// countingConnector counts the creates the engine sends, and can hold the
+// first one on the wire until released.
+type countingConnector struct {
+	*restart.Connector
+	mu      sync.Mutex
+	creates int
+	hold    chan struct{} // the first Execute waits on it when set
+	held    chan struct{} // closed once the first Execute is waiting
+}
+
+func (c *countingConnector) Execute(ctx context.Context, a connector.Action) (connector.Result, error) {
+	c.mu.Lock()
+	c.creates++
+	first := c.creates == 1
+	c.mu.Unlock()
+	if first && c.hold != nil {
+		close(c.held)
+		<-c.hold
+	}
+	return c.Connector.Execute(ctx, a)
+}
+
+func (c *countingConnector) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.creates
+}
+
+// RT-QA-F01: a settle racing the first send must not send the create again.
+// One settler owns the PENDING-to-sent transition; the other reconciles.
+// Likewise a PENDING operation whose send already started (the sender died
+// before recording the reply) is reconciled by lookup, never sent again.
+func TestM1RestartRacingSettleNeverResends(t *testing.T) {
+	e := newEnv(t)
+	lab := withRestartDestination(t, e)
+	e.policyAdmin("policy-admin")
+	st, body := e.publish("policy-admin", 0, disabledRules())
+	requireStatus(t, "publish", st, body, 201, "")
+	m := lab.mandate(1_000_000)
+	e.assign(m, "agent-a")
+
+	t.Run("concurrent settlers", func(t *testing.T) {
+		p := lab.permitFor("agent-a", lab.instruction("rst-race", m, "east", false)["instruction_id"].(string))
+		st, body := e.call("POST", "/v1/dispatches", "agent-a", dispatchBody(p))
+		requireStatus(t, "dispatch", st, body, 201, "")
+		c := &countingConnector{Connector: lab.conn, hold: make(chan struct{}), held: make(chan struct{})}
+		before := lab.restarts()
+		first := make(chan error, 1)
+		go func() { _, err := e.eng.Settle(context.Background(), tenant, p.operation, c); first <- err }()
+		<-c.held // the first settler's create is on the wire
+		_, _ = e.eng.Settle(context.Background(), tenant, p.operation, c)
+		close(c.hold)
+		if err := <-first; err != nil {
+			t.Fatalf("first settle: %v", err)
+		}
+		if n := c.count(); n != 1 {
+			t.Errorf("sm_create sent %d times for one operation", n)
+		}
+		r, err := e.eng.Settle(context.Background(), tenant, p.operation, c)
+		if err != nil || r.Execution != engine.DispatchCommitted {
+			t.Fatalf("after the race: %+v %v", r, err)
+		}
+		if n := c.count(); n != 1 || lab.restarts()-before != 1 {
+			t.Fatalf("creates %d, restarts %d", n, lab.restarts()-before)
+		}
+	})
+
+	t.Run("send started, reply never recorded", func(t *testing.T) {
+		p := lab.permitFor("agent-a", lab.instruction("rst-started", m, "west", false)["instruction_id"].(string))
+		st, body := e.call("POST", "/v1/dispatches", "agent-a", dispatchBody(p))
+		requireStatus(t, "dispatch", st, body, 201, "")
+		// The sender recorded the send marker, sent the create and died
+		// before it could record the reply.
+		if _, err := lab.conn.Execute(context.Background(), lab.connectorAction(p)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.eng.Pool.Exec(context.Background(), `UPDATE steelmatter.dispatches SET last_outcome = $3 WHERE tenant_id = $1 AND op_ref = $2`,
+			tenant, p.operation, engine.OutcomeSendStarted); err != nil {
+			t.Fatal(err)
+		}
+		before := lab.restarts()
+		c := &countingConnector{Connector: lab.conn}
+		r, err := e.eng.Settle(context.Background(), tenant, p.operation, c)
+		if err != nil || r.Execution != engine.DispatchCommitted {
+			t.Fatalf("settle after a started send: %+v %v", r, err)
+		}
+		if n := c.count(); n != 0 || lab.restarts() != before {
+			t.Fatalf("a started send was sent again: creates %d, restarts %d", n, lab.restarts()-before)
+		}
+	})
+
+	t.Run("started send that never arrived", func(t *testing.T) {
+		p := lab.permitFor("agent-a", lab.instruction("rst-lost-send", m, "east", false)["instruction_id"].(string))
+		st, body := e.call("POST", "/v1/dispatches", "agent-a", dispatchBody(p))
+		requireStatus(t, "dispatch", st, body, 201, "")
+		mark := func(age string) {
+			if _, err := e.eng.Pool.Exec(context.Background(), `UPDATE steelmatter.dispatches SET last_outcome = $3, updated_at = clock_timestamp() - $4::interval
+				WHERE tenant_id = $1 AND op_ref = $2`, tenant, p.operation, engine.OutcomeSendStarted, age); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := lab.restarts()
+		c := &countingConnector{Connector: lab.conn}
+		// Within the grace the create may still arrive: no send, no fence.
+		mark("1 second")
+		if r, err := e.eng.Settle(context.Background(), tenant, p.operation, c); err != nil || r.Execution != engine.DispatchPending {
+			t.Fatalf("fresh started send: %+v %v", r, err)
+		}
+		// Once stale, nothing is there: the fence settles it; still no send.
+		mark("1 hour")
+		if r, err := e.eng.Settle(context.Background(), tenant, p.operation, c); err != nil || r.Execution != engine.DispatchFenced {
+			t.Fatalf("stale started send: %+v %v", r, err)
+		}
+		if n := c.count(); n != 0 || lab.restarts() != before {
+			t.Fatalf("creates %d, restarts %d", n, lab.restarts()-before)
+		}
+	})
+}
 
 // destCall posts body to the staging destination as token and returns the
 // status and raw reply.
@@ -88,6 +211,131 @@ func TestM1RestartDestinationErrorsCarryNoInternalDetail(t *testing.T) {
 	}
 }
 
+// RT-SDET-F01: the destination's database goes away while a restart is
+// running and stays away longer than the create may wait. The restart that
+// really happened must still be recorded once the database is back, the
+// destination must never report it as not executed, and the engine must
+// commit it: no fence, no second restart.
+func TestM1RestartRecordedAfterDestinationDatabaseOutage(t *testing.T) {
+	e := newEnv(t)
+	lab := withRestartDestination(t, e)
+	slow := filepath.Join(t.TempDir(), "slow-worker")
+	if err := os.WriteFile(slow, []byte(fmt.Sprintf("#!/bin/sh\n/bin/sleep 1\nexec %q \"$@\"\n", restartdBinary(t))), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lab.sup.Bin = slow
+	e.policyAdmin("policy-admin")
+	st, body := e.publish("policy-admin", 0, disabledRules())
+	requireStatus(t, "publish", st, body, 201, "")
+	m := lab.mandate(1_000_000)
+	e.assign(m, "agent-a")
+	p := lab.permitFor("agent-a", lab.instruction("rst-db-outage", m, "east", false)["instruction_id"].(string))
+	st, body = e.call("POST", "/v1/dispatches", "agent-a", dispatchBody(p))
+	requireStatus(t, "dispatch", st, body, 201, "")
+	pidBefore := lab.pid("east")
+
+	admin := e.clusterAdmin()
+	defer admin.Close(context.Background())
+	db := pgx.Identifier{lab.db.Name}.Sanitize()
+	outage := func(on bool) {
+		t.Helper()
+		if _, err := admin.Exec(context.Background(), fmt.Sprintf("ALTER DATABASE %s ALLOW_CONNECTIONS %t", db, !on)); err != nil {
+			t.Fatal(err)
+		}
+		if on {
+			if _, err := admin.Exec(context.Background(), `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, lab.db.Name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	defer func() {
+		_, _ = admin.Exec(context.Background(), fmt.Sprintf("ALTER DATABASE %s ALLOW_CONNECTIONS true", db))
+	}()
+
+	settled := make(chan struct{})
+	go func() { defer close(settled); _, _ = e.eng.Settle(context.Background(), tenant, p.operation, lab.conn) }()
+	time.Sleep(400 * time.Millisecond) // the old worker is stopped; the new one is starting
+	outage(true)
+	<-settled // the create could not be recorded while the database was away
+	time.Sleep(2 * time.Second)
+	outage(false)
+
+	var state string
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		state = ""
+		_ = lab.pool.QueryRow(context.Background(), `SELECT COALESCE(job_state, '') FROM restartd.jobs WHERE op_ref = $1`, p.operation).Scan(&state)
+		if state == "SUCCEEDED" {
+			break
+		}
+	}
+	if state != "SUCCEEDED" {
+		t.Fatalf("job after the outage: %q (want SUCCEEDED: the restart happened)", state)
+	}
+	if r, err := lab.conn.Lookup(context.Background(), p.operation); err != nil || r.Outcome != connector.Found {
+		t.Fatalf("destination lookup after the outage: %+v %v", r, err)
+	}
+	var r *engine.DispatchResult
+	var err error
+	for i := 0; i < 20; i++ {
+		if r, err = e.eng.Settle(context.Background(), tenant, p.operation, lab.conn); err == nil && r.Execution == engine.DispatchCommitted {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err != nil || r.Execution != engine.DispatchCommitted {
+		t.Fatalf("engine after the outage: %+v %v", r, err)
+	}
+	if n := lab.restarts(); n != 1 {
+		t.Fatalf("%d restart jobs", n)
+	}
+	if pid := lab.pid("east"); pid == 0 || pid == pidBefore {
+		t.Fatalf("region east: pid %d (before %d)", pid, pidBefore)
+	}
+}
+
+// RT-SDET-F01: a restart whose outcome was never recorded because
+// smrestartd itself stopped (the job still RUNNING) is not left in progress
+// forever: on the next start smrestartd records it FAILED, the restart is
+// not run again, and the engine does not count it as a success.
+func TestM1RestartInterruptedJobRecordedFailedOnStart(t *testing.T) {
+	e := newEnv(t)
+	lab := withRestartDestination(t, e)
+	e.policyAdmin("policy-admin")
+	st, body := e.publish("policy-admin", 0, disabledRules())
+	requireStatus(t, "publish", st, body, 201, "")
+	m := lab.mandate(1_000_000)
+	e.assign(m, "agent-a")
+	p := lab.permitFor("agent-a", lab.instruction("rst-interrupted", m, "east", false)["instruction_id"].(string))
+	st, body = e.call("POST", "/v1/dispatches", "agent-a", dispatchBody(p))
+	requireStatus(t, "dispatch", st, body, 201, "")
+	if _, err := e.eng.Settle(context.Background(), tenant, p.operation, lab.conn); err != nil {
+		t.Fatal(err)
+	}
+	// As if smrestartd had stopped between starting the restart and
+	// recording its outcome.
+	if _, err := lab.pool.Exec(context.Background(), `UPDATE restartd.jobs SET job_state = $2, finished_at = NULL,
+		record = jsonb_set(record, '{state}', to_jsonb($2::text)) WHERE op_ref = $1`, p.operation, actionkind.RestartRunning); err != nil {
+		t.Fatal(err)
+	}
+	n, err := lab.srv.FailInterrupted(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("FailInterrupted: %d %v", n, err)
+	}
+	if n, err := lab.srv.FailInterrupted(context.Background()); err != nil || n != 0 {
+		t.Fatalf("second FailInterrupted: %d %v", n, err)
+	}
+	var state, recState string
+	if err := lab.pool.QueryRow(context.Background(), `SELECT job_state, record->>'state' FROM restartd.jobs WHERE op_ref = $1`, p.operation).Scan(&state, &recState); err != nil {
+		t.Fatal(err)
+	}
+	if state != "FAILED" || recState != "FAILED" {
+		t.Fatalf("interrupted job: job_state %q record %q", state, recState)
+	}
+	if n := lab.restarts(); n != 1 {
+		t.Fatalf("%d restart jobs", n)
+	}
+}
+
 // PR24-D02: the engine going away while the destination is restarting must
 // not leave the region without a worker and without a job. The destination
 // finishes the restart and records it whatever happens to the caller.
@@ -124,7 +372,7 @@ func TestM1RestartCompletesAndRecordsWhenTheCallerGoesAway(t *testing.T) {
 	var state string
 	for time.Now().Before(deadline) {
 		_ = lab.pool.QueryRow(context.Background(), `SELECT COALESCE(job_state, '') FROM restartd.jobs WHERE op_ref = $1`, a.OpRef).Scan(&state)
-		if state != "" {
+		if state != "" && state != "RUNNING" {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)

@@ -26,6 +26,10 @@ type Supervisor struct {
 	HealthTimeout time.Duration
 	// Stdout and Stderr receive the workers' output (nil discards it).
 	Stderr *os.File
+	// Worker, when set, is the separate account workers run as. Without it
+	// workers run as smrestartd's own user and are not isolated from its
+	// credentials; cmd/smrestartd refuses that unless told it is a local demo.
+	Worker *WorkerUser
 
 	mu    sync.Mutex
 	procs map[string]*worker
@@ -78,10 +82,17 @@ func (s *Supervisor) Start(ctx context.Context, service, region string) (pid, po
 // able to act as the destination or reach its databases.
 var workerEnvPassthrough = []string{"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "SMRESTART_SERVICES_DIR", "SMRESTART_EVIDENCE_DIR"}
 
-func workerEnv(service, region string) []string {
+func workerEnv(service, region string, as *WorkerUser) []string {
 	env := make([]string, 0, len(workerEnvPassthrough)+2)
 	for _, name := range workerEnvPassthrough {
-		if v, ok := os.LookupEnv(name); ok {
+		v, ok := os.LookupEnv(name)
+		switch {
+		case as != nil && name == "HOME":
+			v, ok = as.Home, as.Home != ""
+		case as != nil && name == "TMPDIR":
+			ok = false // smrestartd's temporary directory is not the worker's
+		}
+		if ok {
 			env = append(env, name+"="+v)
 		}
 	}
@@ -91,7 +102,11 @@ func workerEnv(service, region string) []string {
 // spawn runs under w.mu.
 func (s *Supervisor) spawn(ctx context.Context, w *worker) error {
 	cmd := exec.Command(s.Bin, "worker", "-service", w.service, "-region", w.region)
-	cmd.Env = workerEnv(w.service, w.region)
+	cmd.Env = workerEnv(w.service, w.region, s.Worker)
+	if s.Worker != nil {
+		cmd.SysProcAttr = s.Worker.sysProcAttr()
+		cmd.Dir = "/"
+	}
 	cmd.Stderr = s.Stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil {

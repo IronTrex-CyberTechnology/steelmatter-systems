@@ -305,6 +305,11 @@ type RestartObserved struct {
 // RestartSucceeded is the only terminal success state of a restart job.
 const RestartSucceeded = "SUCCEEDED"
 
+// RestartRunning is a restart job the destination has started and not yet
+// recorded the outcome of: the process may already have been replaced. It
+// is in progress, neither success nor conflict (Kind.PendingStates).
+const RestartRunning = "RUNNING"
+
 // Restart is the service.restart kind. Its connector (core/connector/restart)
 // and staging destination (cmd/smrestartd) are qualified by the Module 1
 // build; a deployment enables it explicitly (engine.Config.Kinds).
@@ -319,6 +324,7 @@ func Restart() *Kind {
 			StableIdentity: "restart job idempotency key = op_ref"},
 		Resources: ResourcePolicy{Monetary: false, PoolKinds: []string{ResourceSlots, ResourceWindow},
 			ConsumeOn: "none (non-monetary; amount_minor is 0)", ReleaseSlotOn: "terminal outcome (COMMITTED: job SUCCEEDED with the region serving again, or FENCED)"},
+		PendingStates: []string{RestartRunning},
 		Encode: func(raw []byte) ([]byte, string, error) {
 			canonical, digest, err := contract.CanonicalDigest(RestartKind, raw)
 			if err != nil {

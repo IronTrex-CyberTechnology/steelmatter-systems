@@ -246,7 +246,9 @@ destinations/restart/restartd/schema.sql
 destinations/restart/restartd/server.go
 destinations/restart/restartd/store.go
 destinations/restart/restartd/supervisor.go
+destinations/restart/restartd/supervisor_isolation_linux_test.go
 destinations/restart/restartd/supervisor_test.go
+destinations/restart/restartd/workeruser.go
 docs/adr/ADR-001-go-service.md
 docs/adr/ADR-002-authorised-readers.md
 docs/adr/ADR-003-evidence-temporal-linkage.md

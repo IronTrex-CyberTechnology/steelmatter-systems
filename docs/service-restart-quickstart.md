@@ -108,6 +108,11 @@ agent ──HTTP──> steelmatter serve ──restart route──> smlossproxy
   service through `SMRESTARTD_WORKER_BIN`; the quickstart sets that to
   `examples/service-restart/worker`, which finds your executable by name.
   See [destinations/restart/README.md](../destinations/restart/README.md).
+- The quickstart runs your services as your own user
+  (`SMRESTARTD_SHARED_WORKER_USER=local-demo-only`), so a service could read
+  smrestartd's tokens and the keys in the quickstart directory. Only run
+  your own services with it. A real deployment sets
+  `SMRESTARTD_WORKER_USER` to a separate account; see the restart README.
 - `cmd/smrestartdemo` is the client. It uses the public HTTP API
   (`/v1/mandates`, `/v1/instructions` with `"kind": "service.restart"`,
   `/v1/actions/evaluate`, `/v1/dispatches`, `/v1/operations/{id}/evidence`).

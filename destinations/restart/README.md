@@ -42,6 +42,20 @@ holds production data or a Steelmatter credential.
   environment, only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`,
   `SMRESTART_SERVICES_DIR` and `SMRESTART_EVIDENCE_DIR`: no token, no
   database URL, no `SMRESTARTD_*` or `STEELMATTER_*` variable.
+- A clean environment is not enough on its own: a process running as
+  smrestartd's own user can still read smrestartd's environment (`ps -E`,
+  `/proc/<pid>/environ`) and that user's key files. So `smrestartd serve`
+  runs supervised services as a separate account,
+  `SMRESTARTD_WORKER_USER` (not root, not smrestartd's own user or primary
+  group, no supplementary groups, its own process group, working directory
+  `/`, `HOME` set to that account's home). smrestartd must then start as root
+  or with `CAP_SETUID` and `CAP_SETGID`; the launcher, the service
+  executables and the evidence directory must be readable (and the evidence
+  directory writable) by that account, and nothing else of smrestartd's.
+  Without `SMRESTARTD_WORKER_USER`, `smrestartd serve` refuses to start
+  unless `SMRESTARTD_SHARED_WORKER_USER=local-demo-only` is set, which runs
+  services as its own user, unisolated, and logs a warning: for a laptop
+  demo with your own services only. The quickstart sets it.
 
 ## Destination semantics (D1 v1.4, D5 v3)
 
@@ -55,13 +69,28 @@ company, kind, a valid material payload, a known active service at the
 authorised revision in the authorised environment, a known region at the authorised revision, an open
 window, and (when required) every other region of the service serving and
 healthy. Every refusal writes BLOCK before it answers. Then CREATE_INTENT
-is written, the process is restarted, the job row and journal entry commit
-together, and CREATE_DONE is written best-effort. A failed restart is a
+is written and the job is recorded in state RUNNING (job row and journal
+entry in one transaction) before the process is touched; the process is
+restarted; the job's final state (SUCCEEDED or FAILED) is recorded; and
+CREATE_DONE is written best-effort. If the database is unreachable when the
+outcome is ready, smrestartd keeps retrying that last write in the
+background until it lands, so a restart that happened is always recorded;
+while it is RUNNING, `sm_lookup` reports the job FOUND with state RUNNING and
+the engine keeps the operation UNRESOLVED (no COMMITTED, no capacity
+released). A job still RUNNING when smrestartd starts again (it stopped
+mid-restart) is recorded FAILED. A failed restart is a
 `created` job in state FAILED: it exists, it is not success, and the engine
 holds the exposure (MISMATCH) for an operator. A create runs to its end
 whether or not the caller is still connected (bounded by its own one-minute
 limit), so an engine crash or a dropped connection never leaves a region
 stopped without a job.
+
+The engine sends `sm_create` at most once per operation: the settle that
+marks the send started is the only one that sends, and a settle that finds
+the send already started only looks it up. It does not fence an operation
+whose send started less than `engine.Config.SendGrace` ago (default two
+minutes), since that create may still be running; after that, a create
+that never arrived is fenced as before.
 
 `sm_lookup` reports FOUND for a job (or for an erased job whose CREATE_DONE
 survives), FENCED for a tombstone, otherwise NOT_FOUND_NOW. `sm_fence`
