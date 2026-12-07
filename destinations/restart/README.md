@@ -49,7 +49,8 @@ holds production data or a Steelmatter credential.
   `SMRESTARTD_WORKER_USER` (not root, not smrestartd's own user or primary
   group, no supplementary groups, its own process group, working directory
   `/`, `HOME` set to that account's home). smrestartd must then start as root
-  or with `CAP_SETUID` and `CAP_SETGID`; the launcher, the service
+  or with `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL` (it has to stop a
+  service that runs as another user); the launcher, the service
   executables and the evidence directory must be readable (and the evidence
   directory writable) by that account, and nothing else of smrestartd's.
   Without `SMRESTARTD_WORKER_USER`, `smrestartd serve` refuses to start
@@ -142,6 +143,7 @@ export SMRESTARTD_DATABASE_URL='...'
 export SMRESTARTD_ANCHOR_DEST_URL='...'                  # from steelmatter anchor-init
 export SMRESTARTD_DESTINATION=synthetic-company          # must equal STEELMATTER_COMPANY_REF
 export SMRESTARTD_EXECUTOR_TOKEN=... SMRESTARTD_OBSERVER_TOKEN=... SMRESTARTD_ADMIN_TOKEN=...
+export SMRESTARTD_SHARED_WORKER_USER=local-demo-only     # your own services on your own machine; a deployment sets SMRESTARTD_WORKER_USER instead
 go run ./cmd/smrestartd serve                            # 127.0.0.1:18080
 ```
 

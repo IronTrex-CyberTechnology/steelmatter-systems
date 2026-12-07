@@ -45,7 +45,8 @@ run_go_phase() {
     test_exec=(-exec "$ROOT/scripts/ci-go-test-exec")
   fi
   log "phase $phase: go test $*"
-  go test -json -count=1 "${test_exec[@]}" "$@" > "$file" 2>&1 || status=$?
+  # ${a[@]+"${a[@]}"}: an empty array is an unbound variable under set -u before bash 4.4 (the stock macOS bash).
+  go test -json -count=1 ${test_exec[@]+"${test_exec[@]}"} "$@" > "$file" 2>&1 || status=$?
   go run ./cmd/smci summary "$file" || status=1
   return "$status"
 }

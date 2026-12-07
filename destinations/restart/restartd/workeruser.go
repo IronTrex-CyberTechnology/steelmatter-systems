@@ -17,7 +17,8 @@ import (
 // with those it can act as the destination. Running services as a separate,
 // unprivileged account closes that: the kernel refuses another user's
 // process environment and 0600 files. smrestartd needs to be started as
-// root (or with CAP_SETUID and CAP_SETGID) to switch to it.
+// root (or with CAP_SETUID and CAP_SETGID, and CAP_KILL to stop a service
+// that runs as another user) to switch to it.
 type WorkerUser struct {
 	Name string
 	UID  uint32
