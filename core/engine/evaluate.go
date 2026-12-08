@@ -64,13 +64,64 @@ func deny(reason, msg, instructionID string, rev int64) *EvaluateResult {
 // ADR-004). Policy refusals
 // return DENY (200). Evaluation changes state; it is not a dry run.
 func (e *Engine) Evaluate(ctx context.Context, p auth.Principal, instructionID string, revision int64) (*EvaluateResult, error) {
+	return e.EvaluateIn(ctx, p, instructionID, revision, nil)
+}
+
+// SessionRef names the host session an actor is working in.
+type SessionRef struct {
+	ConnectionID string `json:"connection_id"`
+	SessionID    string `json:"session_id"`
+}
+
+// sessionControl is the host and session context implementation. A build
+// without it has no host sessions: naming one, or requiring one, refuses.
+// Every method runs inside the caller's transaction, after the mandate and
+// instruction locks.
+var sessionControl interface {
+	// gate checks that the session may be bound now (registered to this
+	// actor, not frozen, no denied label) and returns its context.
+	gate(ctx context.Context, tx pgx.Tx, e *Engine, p auth.Principal, ref *SessionRef) (any, error)
+	// bind records the context a permit was issued or re-evaluated in.
+	bind(ctx context.Context, tx pgx.Tx, tenant, permitID, operationID string, snapshot any) error
+	// recheck refuses admission when the bound session is frozen or its
+	// context has changed since the binding.
+	recheck(ctx context.Context, tx pgx.Tx, e *Engine, tenant, permitID string) error
+	// frozenOperation reports whether the operation's session is frozen.
+	frozenOperation(ctx context.Context, q querier, tenant, operationID string) (bool, error)
+	// control returns the session block of the operation's control record.
+	control(ctx context.Context, tx pgx.Tx, tenant, operationID string) (*contract.ControlSession, error)
+}
+
+func (e *Engine) sessionGate(ctx context.Context, tx pgx.Tx, p auth.Principal, ref *SessionRef) (any, error) {
+	if sessionControl == nil {
+		if ref != nil || e.Cfg.RequireSession {
+			return nil, fault("ADAPTER_UNSUPPORTED", "this build has no host session context; nothing was authorised")
+		}
+		return nil, nil
+	}
+	if ref == nil && e.Cfg.RequireSession {
+		return nil, fault("CONTAINED", "SESSION_REQUIRED: this route authorises only work that names its host session")
+	}
+	return sessionControl.gate(ctx, tx, e, p, ref)
+}
+
+func sessionBind(ctx context.Context, tx pgx.Tx, tenant, permitID, operationID string, snapshot any) error {
+	if sessionControl == nil || snapshot == nil {
+		return nil
+	}
+	return sessionControl.bind(ctx, tx, tenant, permitID, operationID, snapshot)
+}
+
+// EvaluateIn is Evaluate for an actor working in a host session: the permit
+// is bound to that session's context, and admission rechecks the binding.
+func (e *Engine) EvaluateIn(ctx context.Context, p auth.Principal, instructionID string, revision int64, session *SessionRef) (*EvaluateResult, error) {
 	if p.Kind != auth.Actor {
 		return nil, fault("FORBIDDEN", "only the assigned actor can evaluate")
 	}
 	ctx = failpoint.WithKey(ctx, instructionID)
-	var mandateID, actor, sourceSystem string
-	err := e.Pool.QueryRow(ctx, `SELECT mandate_id, actor_id, source_system FROM steelmatter.instructions WHERE tenant_id = $1 AND instruction_id = $2`,
-		p.Tenant, instructionID).Scan(&mandateID, &actor, &sourceSystem)
+	var mandateID, actor, sourceSystem, grantID string
+	err := e.Pool.QueryRow(ctx, `SELECT mandate_id, actor_id, source_system, COALESCE(grant_id, '') FROM steelmatter.instructions WHERE tenant_id = $1 AND instruction_id = $2`,
+		p.Tenant, instructionID).Scan(&mandateID, &actor, &sourceSystem, &grantID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fault("NOT_FOUND", "instruction not found")
 	}
@@ -80,8 +131,12 @@ func (e *Engine) Evaluate(ctx context.Context, p auth.Principal, instructionID s
 	if actor != p.ID {
 		return nil, fault("ACTOR_MISMATCH", "caller is not the instruction's assigned actor")
 	}
-	// Refuse before reserving anything if no current permit key exists.
+	// Refuse before reserving anything if no current permit key exists, or
+	// the route is retired (M1-T23).
 	if _, err := e.signer("SM-PERMIT+JWS"); err != nil {
+		return nil, err
+	}
+	if err := e.requireRouteOpen(ctx); err != nil {
 		return nil, err
 	}
 	// R1-DEF-03: authorise against the destination's current supplier revision.
@@ -116,6 +171,12 @@ func (e *Engine) Evaluate(ctx context.Context, p auth.Principal, instructionID s
 		if err := e.checkClock(ctx, tx); err != nil {
 			return err
 		}
+		// Module 1 §5B: the policy guard comes before the mandate and every
+		// later row lock, so a publication never interleaves with a decision.
+		pol, err := e.policyGuard(ctx, tx, p.Tenant, "FOR SHARE")
+		if err != nil {
+			return err
+		}
 		m, err := lockMandate(ctx, tx, p.Tenant, mandateID, "FOR UPDATE")
 		if err != nil {
 			return err
@@ -139,6 +200,18 @@ func (e *Engine) Evaluate(ctx context.Context, p auth.Principal, instructionID s
 			return err
 		}
 		if err := currentEntitlement(ctx, tx, p, sourceSystem, mandateID, m, actor); err != nil {
+			return err
+		}
+		// Module 1 §5C: the grant lineage, root to leaf, after the mandate
+		// and instruction and before every later row lock.
+		scope, err := e.grantScopeFor(ctx, tx, p.Tenant, grantID, mandateID, "FOR SHARE", m)
+		if err != nil {
+			return err
+		}
+		// Module 1 §5D: the pools this operation draws on, locked in sorted
+		// order after the mandate and lineage, before every later row lock.
+		pools, err := readBoundPools(ctx, tx, p.Tenant, mandateID, chainIDs(scope), "FOR UPDATE", "")
+		if err != nil {
 			return err
 		}
 		var aStatus, supplier, delivery string
@@ -188,6 +261,17 @@ func (e *Engine) Evaluate(ctx context.Context, p auth.Principal, instructionID s
 			res = deny("DELIVERY_NOT_PERMITTED", "delivery point is outside the mandate", instructionID, revision)
 			return nil
 		}
+		if err := m.requireActionKind(kindOf(actionCanonical), scope); err != nil {
+			return err
+		}
+		if scope != nil {
+			if reason, msg := grantDenial(*scope, actor, supplier, delivery, amount); reason == "ACTOR_MISMATCH" {
+				return fault(reason, "%s", msg)
+			} else if reason != "" {
+				res = deny(reason, msg, instructionID, revision)
+				return nil
+			}
+		}
 		if liveSupplierRev != supplierRev || supplierStatus != "ACTIVE" {
 			return fault("SUPPLIER_REVISION_STALE", "protected supplier revision changed; amend and re-evaluate")
 		}
@@ -199,9 +283,39 @@ func (e *Engine) Evaluate(ctx context.Context, p auth.Principal, instructionID s
 			res = deny(reason, msg, instructionID, revision)
 			return nil
 		}
+		// Module 1 §5B: the versioned policy decision, appended whatever it
+		// says. DENY refuses; REQUIRE_APPROVAL needs a bound approval.
+		if pol != nil {
+			f, err := factsFromAction(actionCanonical, actionDigest, liveSupplierRev)
+			if err != nil {
+				return err
+			}
+			out, err := e.decidePolicy(ctx, tx, p.Tenant, pol, f, stageEvaluation, true)
+			if err != nil {
+				return err
+			}
+			if reason, msg, err := e.policyGate(ctx, tx, p.Tenant, out, f, m, actor); err != nil {
+				return err
+			} else if reason != "" {
+				res = deny(reason, msg, instructionID, revision)
+				return nil
+			}
+		}
 
+		// Host and session context: a frozen session, or one carrying a
+		// label this route denies, gets no permit and reserves nothing.
+		snapshot, err := e.sessionGate(ctx, tx, p, session)
+		if err != nil {
+			return err
+		}
 		if live != nil {
 			usable := live.Status == "ACTIVE" && !live.Expired && live.Epoch == m.Epoch
+			if (usable && e.permitKeyCurrent(*live.JWS)) || (live.Status == "UNSIGNED" && !live.Expired && live.Epoch == m.Epoch) {
+				// The same issuance, re-evaluated in the session's current context.
+				if err := sessionBind(ctx, tx, p.Tenant, live.PermitID, live.OperationID, snapshot); err != nil {
+					return err
+				}
+			}
 			switch {
 			case usable && e.permitKeyCurrent(*live.JWS):
 				// Identical retry: the existing issuance, unchanged.
@@ -228,6 +342,14 @@ func (e *Engine) Evaluate(ctx context.Context, p auth.Principal, instructionID s
 					return err
 				}
 			}
+			// The old issuance released its allocations under the locks above.
+			// Re-read the counters before deciding whether its replacement fits.
+			if len(pools.pools) > 0 {
+				pools, err = readBoundPools(ctx, tx, p.Tenant, mandateID, chainIDs(scope), "", "")
+				if err != nil {
+					return err
+				}
+			}
 		}
 
 		var available int64
@@ -239,17 +361,32 @@ func (e *Engine) Evaluate(ctx context.Context, p auth.Principal, instructionID s
 			res = deny("CAPACITY_EXHAUSTED", "shared allowance is insufficient", instructionID, revision)
 			return nil
 		}
+		// Module 1 §5D: a non-monetary kind never draws on a CAPACITY pool.
+		pools = pools.forAmount(amount)
+		if reason, msg := pools.refusal(amount); reason != "" {
+			res = deny(reason, msg, instructionID, revision)
+			return nil
+		}
 		var issued, mandateExpires time.Time
 		if err := tx.QueryRow(ctx, `SELECT date_trunc('second', clock_timestamp()), expires_at FROM steelmatter.mandates
 			WHERE tenant_id = $1 AND mandate_id = $2`, p.Tenant, mandateID).Scan(&issued, &mandateExpires); err != nil {
 			return err
+		}
+		if scope != nil {
+			grantExpires, err := contract.ParseTimestamp(scope.ValidUntil)
+			if err != nil {
+				return err
+			}
+			if grantExpires.Before(mandateExpires) {
+				mandateExpires = grantExpires
+			}
 		}
 		expires := issued.Add(e.Cfg.PermitTTL)
 		if mandateExpires.Before(expires) {
 			expires = mandateExpires.Truncate(time.Second) // never beyond mandate expiry
 		}
 		if !expires.After(issued) {
-			res = deny("MANDATE_EXPIRED", "mandate expires before a permit could be used", instructionID, revision)
+			res = deny("MANDATE_EXPIRED", "authority expires before a permit could be used", instructionID, revision)
 			return nil
 		}
 		permit := contract.Permit{
@@ -274,6 +411,15 @@ func (e *Engine) Evaluate(ctx context.Context, p auth.Principal, instructionID s
 		}
 		if _, err := tx.Exec(ctx, `UPDATE steelmatter.mandates SET available_minor = available_minor - $3, reserved_minor = reserved_minor + $3
 			WHERE tenant_id = $1 AND mandate_id = $2`, p.Tenant, mandateID, amount); err != nil {
+			return err
+		}
+		if err := recordOperationGrant(ctx, tx, p.Tenant, permit.OperationID, grantID, scope); err != nil {
+			return err
+		}
+		if err := recordHolds(ctx, tx, p.Tenant, permit.OperationID, pools, amount, actor); err != nil {
+			return err
+		}
+		if err := sessionBind(ctx, tx, p.Tenant, permit.PermitID, permit.OperationID, snapshot); err != nil {
 			return err
 		}
 		if err := failpoint.Inject(ctx, failpoint.EvaluateBeforeReserveCommit); err != nil {
@@ -382,9 +528,11 @@ func releaseIssuance(ctx context.Context, tx pgx.Tx, tenant, mandateID string, i
 		WHERE tenant_id = $1 AND permit_id = $2`, tenant, is.PermitID, reason); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE steelmatter.mandates SET reserved_minor = reserved_minor - $3, available_minor = available_minor + $3
-		WHERE tenant_id = $1 AND mandate_id = $2`, tenant, mandateID, is.Amount)
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE steelmatter.mandates SET reserved_minor = reserved_minor - $3, available_minor = available_minor + $3
+		WHERE tenant_id = $1 AND mandate_id = $2`, tenant, mandateID, is.Amount); err != nil {
+		return err
+	}
+	return releasePoolHolds(ctx, tx, tenant, []string{is.OperationID}, "issuance released: "+reason, "engine")
 }
 
 // RecoverUnsigned completes unsigned issuances older than RecoveryAge that
@@ -446,18 +594,18 @@ func (e *Engine) checkDeliveryRevision(ctx context.Context, canonical []byte) er
 	if len(canonical) == 0 {
 		return nil
 	}
-	var a contract.Action
-	if err := json.Unmarshal(canonical, &a); err != nil {
-		return err
-	}
-	if err := e.requireDeliveryRevision(&a); err != nil {
-		return err
-	}
-	cur, err := e.deliveryRevision(ctx, a.DeliveryID)
+	a, err := parseMaterial(canonical)
 	if err != nil {
 		return err
 	}
-	if cur == nil || *cur != *a.DeliveryRevision {
+	if err := e.requireDeliveryRevision(a); err != nil {
+		return err
+	}
+	cur, err := e.deliveryRevision(ctx, a.Location)
+	if err != nil {
+		return err
+	}
+	if cur == nil || *cur != *a.LocationRevision {
 		return fault("DELIVERY_REVISION_STALE", "the protected delivery address changed after the action was built; amend and re-evaluate")
 	}
 	return nil

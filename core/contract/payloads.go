@@ -22,10 +22,23 @@ const (
 	KindPermit      Kind = "permit"
 	KindExecution   Kind = "execution"
 	KindObservation Kind = "observation"
+	// KindControl is the Module 1 §5F control record: the policy decision,
+	// assessment, grant lineage and pool allocations an operation was
+	// admitted under, bound to its action, permit and execution digests.
+	KindControl Kind = "control"
+	// KindRestartAction is the service.restart action (Module 1 §5E): a
+	// digested, unsigned payload in its own domain, so a purchase permit can
+	// never authorise a restart and the two digests can never collide.
+	KindRestartAction Kind = "action.service-restart"
 )
 
-// Kinds lists every payload kind.
+// Kinds lists the five baseline payload kinds (packet revision 0.6.2). The
+// control record is a later addition with its own schema and vectors.
 var Kinds = []Kind{KindMandate, KindAction, KindPermit, KindExecution, KindObservation}
+
+// AllKinds lists every payload kind including the control record.
+// Each registered action profile (RegisterProfile) adds one kind.
+var AllKinds = append(append([]Kind{}, Kinds...), KindControl, KindRestartAction)
 
 const (
 	SchemaVersion           = "1"
@@ -167,12 +180,130 @@ type Observation struct {
 	ObservedPermitDigest *string `json:"observed_permit_digest,omitempty"`
 }
 
+// ControlPolicy is the policy decision an operation was admitted under
+// (Module 1 §5B), as bound by the control record.
+type ControlPolicy struct {
+	PolicyVersion    string   `json:"policy_version"`
+	DecisionID       string   `json:"decision_id"`
+	Outcome          string   `json:"outcome"`
+	Reasons          []string `json:"reasons"`
+	Obligations      []string `json:"obligations"`
+	ContextDigest    string   `json:"context_digest"`
+	AssessmentID     string   `json:"assessment_id,omitempty"`
+	AssessmentDigest string   `json:"assessment_digest,omitempty"`
+	ReviewDigest     string   `json:"review_digest,omitempty"`
+	ApprovalID       string   `json:"approval_id,omitempty"`
+}
+
+// ControlGrant is the delegated lineage (Module 1 §5C) bound by the control record.
+type ControlGrant struct {
+	GrantIDs    []string `json:"grant_ids"`
+	Revisions   []int64  `json:"revisions"`
+	ChainDigest string   `json:"chain_digest"`
+}
+
+// ControlPool is one typed pool allocation (Module 1 §5D) bound by the control record.
+type ControlPool struct {
+	PoolID   string `json:"pool_id"`
+	Kind     string `json:"kind"`
+	Unit     string `json:"unit"`
+	Quantity int64  `json:"quantity"`
+	State    string `json:"state"`
+}
+
+// ControlOutcome is the established outcome the controls are bound to.
+type ControlOutcome struct {
+	Status        string `json:"status"`
+	TargetOrderID string `json:"target_order_id"`
+	AmountMinor   int64  `json:"amount_minor"`
+	Currency      string `json:"currency"`
+	CommittedAt   string `json:"committed_at"`
+}
+
+// Control is the Module 1 §5F signed control record: the policy decision,
+// assessment, delegated lineage and pool allocations an operation was
+// admitted under, bound to the exact action digest, the permit digest and
+// the execution digest of its established outcome. Absent policy or grant
+// means the operation was admitted without one, and the record says so.
+type Control struct {
+	SchemaVersion   string         `json:"schema_version"`
+	CryptoProfile   string         `json:"crypto_profile"`
+	ControlID       string         `json:"control_id"`
+	OperationID     string         `json:"operation_id"`
+	TenantID        string         `json:"tenant_id"`
+	InstructionID   string         `json:"instruction_id"`
+	ActionRevision  int64          `json:"action_revision"`
+	ActionKind      string         `json:"action_kind"`
+	ActionDigest    string         `json:"action_digest"`
+	PermitDigest    string         `json:"permit_digest"`
+	ExecutionDigest string         `json:"execution_digest"`
+	RouteID         string         `json:"route_id"`
+	Policy          *ControlPolicy `json:"policy,omitempty"`
+	Grant           *ControlGrant  `json:"grant,omitempty"`
+	Pools           []ControlPool  `json:"pools"`
+	Outcome         ControlOutcome `json:"outcome"`
+	RecordedAt      string         `json:"recorded_at"`
+	// Session is the host session context the permit was issued in and
+	// admission rechecked (Module 1 host and session context). Absent
+	// means no session context was bound; it does not mean a clean one.
+	Session *ControlSession `json:"session,omitempty"`
+}
+
+// ControlSession is the session context bound by the control record.
+// ContextDigest covers every other field; the host's own policy digest is
+// the session policy the labels were decided under.
+type ControlSession struct {
+	ConnectionID     string   `json:"connection_id"`
+	SessionID        string   `json:"session_id"`
+	Labels           []string `json:"labels"`
+	UnknownHistory   bool     `json:"unknown_history"`
+	HostPolicyDigest string   `json:"host_policy_digest"`
+	EventSeq         int64    `json:"event_seq"`
+	FreezeGeneration int64    `json:"freeze_generation"`
+	ContextDigest    string   `json:"context_digest"`
+}
+
+// RestartAction is the exact proposed restart of one region of one service
+// (kind service.restart). Like the purchase action it is digested, not
+// signed; the permit binds its digest. service_revision and region_revision
+// are the destination's protected revisions of the service and region
+// definitions when the action was authorised, compared by the destination
+// inside the restart job's create, as supplier_revision and
+// delivery_revision are for a purchase.
+type RestartAction struct {
+	SchemaVersion   string `json:"schema_version"`
+	CryptoProfile   string `json:"crypto_profile"`
+	Kind            string `json:"kind"`
+	TenantID        string `json:"tenant_id"`
+	InstructionID   string `json:"instruction_id"`
+	ActionRevision  int64  `json:"action_revision"`
+	ActorID         string `json:"actor_id"`
+	Audience        string `json:"audience"`
+	Service         string `json:"service"`
+	ServiceRevision int64  `json:"service_revision"`
+	Environment     string `json:"environment"`
+	Region          string `json:"region"`
+	RegionRevision  int64  `json:"region_revision"`
+	// WindowFrom and WindowUntil bound the maintenance window (UTC seconds).
+	WindowFrom  string `json:"window_from"`
+	WindowUntil string `json:"window_until"`
+	// RequireOtherRegionServing: the other regions of the service must be
+	// serving before the restart is sent, and the slot is released only on
+	// fresh health of the restarted region.
+	RequireOtherRegionServing bool `json:"require_other_region_serving"`
+}
+
+// ServiceRestartKind is the value of RestartAction.Kind.
+const ServiceRestartKind = "service.restart"
+
 // Timestamp fields per kind, checked before schema validation.
 var timestampFields = map[Kind][]string{
-	KindMandate:     {"issued_at", "expires_at"},
-	KindPermit:      {"issued_at", "expires_at"},
-	KindExecution:   {"committed_at", "admitted_at"},
-	KindObservation: {"observed_at"},
+	KindMandate:       {"issued_at", "expires_at"},
+	KindPermit:        {"issued_at", "expires_at"},
+	KindExecution:     {"committed_at", "admitted_at"},
+	KindObservation:   {"observed_at"},
+	KindControl:       {"recorded_at"},
+	KindRestartAction: {"window_from", "window_until"},
 }
 
 var (
@@ -183,11 +314,15 @@ var (
 
 func schemaFor(k Kind) (*jsonschema.Schema, error) {
 	compileOnce.Do(func() {
+		registryMu.Lock()
+		schemasCompiled = true
+		kinds := append([]Kind{}, AllKinds...)
+		registryMu.Unlock()
 		c := jsonschema.NewCompiler()
 		c.DefaultDraft(jsonschema.Draft2020)
 		c.AssertFormat()
 		compiled = map[Kind]*jsonschema.Schema{}
-		for _, kind := range Kinds {
+		for _, kind := range kinds {
 			name := string(kind) + ".schema.json"
 			raw, err := schemas.FS.ReadFile(name)
 			if err != nil {
@@ -221,12 +356,62 @@ func schemaFor(k Kind) (*jsonschema.Schema, error) {
 	return s, nil
 }
 
+// ExtraPayload describes a signed payload kind a build adds from its own
+// file (RegisterPayload): its typed value and semantic check.
+type ExtraPayload struct {
+	Kind Kind
+	// Type is the JWS typ the kind is signed as.
+	Type string
+	// New returns a pointer to the kind's zero typed payload.
+	New func() any
+	// Fields lists optional top-level fields that zero-value marshaling omits.
+	Fields []string
+	// Timestamps are top-level timestamp fields.
+	Timestamps []string
+	// Check applies semantic rules to a decoded payload of any kind and
+	// returns nil for a payload that is not its own.
+	Check func(p any) *Error
+}
+
+var extraPayloads = map[Kind]*ExtraPayload{}
+
+// RegisterPayload adds a signed payload kind with its own schema file. Like
+// RegisterProfile it must be called during package initialisation.
+func RegisterPayload(p *ExtraPayload) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	if schemasCompiled {
+		panic("contract: payload " + string(p.Kind) + " registered after the schemas were compiled")
+	}
+	for _, k := range AllKinds {
+		if k == p.Kind {
+			panic("contract: payload kind " + string(p.Kind) + " is already registered")
+		}
+	}
+	b, _ := json.Marshal(p.New())
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	fields := map[string]bool{}
+	for f := range m {
+		fields[f] = true
+	}
+	for _, f := range p.Fields {
+		fields[f] = true
+	}
+	knownFields[p.Kind] = fields
+	timestampFields[p.Kind] = p.Timestamps
+	jwsTypes[p.Kind] = p.Type
+	extraPayloads[p.Kind] = p
+	AllKinds = append(AllKinds, p.Kind)
+}
+
 // knownFields returns the closed property set for an object schema.
 var knownFields = map[Kind]map[string]bool{}
 var lineFields = map[string]bool{"item_id": true, "quantity": true, "unit_price_minor": true, "unit_id": true, "tax_ids": true}
 
 func init() {
-	for k, v := range map[Kind]any{KindMandate: Mandate{}, KindAction: Action{}, KindPermit: Permit{}, KindExecution: Execution{}, KindObservation: Observation{}} {
+	for k, v := range map[Kind]any{KindMandate: Mandate{}, KindAction: Action{}, KindPermit: Permit{}, KindExecution: Execution{}, KindObservation: Observation{}, KindControl: Control{},
+		KindRestartAction: RestartAction{}} {
 		b, _ := json.Marshal(v)
 		var m map[string]any
 		_ = json.Unmarshal(b, &m)
@@ -239,13 +424,15 @@ func init() {
 	for _, f := range []string{"admitted_at", "company_ref"} {
 		knownFields[KindExecution][f] = true
 	}
+	for _, f := range []string{"policy", "grant", "session"} {
+		knownFields[KindControl][f] = true
+	}
 	for _, f := range []string{"amount_untaxed_minor", "tax_minor", "delivery_revision"} {
 		knownFields[KindAction][f] = true
 	}
 	for _, f := range []string{"expected_company_ref", "observed_company_ref", "observed_state", "expected_permit_digest", "observed_permit_digest"} {
 		knownFields[KindObservation][f] = true
 	}
-
 }
 
 // Validate parses raw strictly and validates it as kind, returning the typed
@@ -323,6 +510,22 @@ func Validate(kind Kind, raw []byte) (any, *Error) {
 		out = &Execution{}
 	case KindObservation:
 		out = &Observation{}
+	case KindControl:
+		out = &Control{}
+	case KindRestartAction:
+		out = &RestartAction{}
+	default:
+		if ext, ok := extraPayloads[kind]; ok {
+			out = ext.New()
+			break
+		}
+		// An action profile has no struct: the closed field check and the
+		// schema above have already typed every field of the parsed tree.
+		pa := &ProfileAction{Profile: ProfileOf(kind), Fields: obj}
+		if e := checkSemantics(pa); e != nil {
+			return nil, e
+		}
+		return pa, nil
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -352,6 +555,13 @@ func ParseTimestamp(s string) (time.Time, error) {
 }
 
 func checkSemantics(p any) *Error {
+	for _, ext := range extraPayloads {
+		if ext.Check != nil {
+			if e := ext.Check(p); e != nil {
+				return e
+			}
+		}
+	}
 	switch v := p.(type) {
 	case *Action:
 		return checkAction(v)
@@ -369,6 +579,28 @@ func checkSemantics(p any) *Error {
 		}
 	case *Observation:
 		return checkObservation(v)
+	case *ProfileAction:
+		if v.Profile != nil && v.Profile.Check != nil {
+			return v.Profile.Check(v.Fields)
+		}
+	case *RestartAction:
+		from, _ := ParseTimestamp(v.WindowFrom)
+		until, _ := ParseTimestamp(v.WindowUntil)
+		if !until.After(from) {
+			return errf(CodeInvalidTimeRange, "/window_until", "window_until must be after window_from")
+		}
+	case *Control:
+		if v.Policy != nil && v.Policy.AssessmentID != "" && v.Policy.AssessmentDigest == "" {
+			return errf(CodeSchemaViolation, "/policy/assessment_digest", "an assessment binding needs the assessment's content digest")
+		}
+		if v.Grant != nil && len(v.Grant.GrantIDs) != len(v.Grant.Revisions) {
+			return errf(CodeSchemaViolation, "/grant/revisions", "one revision per grant in the lineage")
+		}
+		if v.Outcome.CommittedAt != "" {
+			if _, err := ParseTimestamp(v.Outcome.CommittedAt); err != nil {
+				return errf(CodeInvalidTimestamp, "/outcome/committed_at", "%v", err)
+			}
+		}
 	}
 	return nil
 }
@@ -500,11 +732,17 @@ func checkRange(issued, expires string, maxLifetime time.Duration) *Error {
 // checkObservation pins status/digest consistency: MATCH requires an observed
 // digest equal to the expected one; MISMATCH a different observed digest;
 // INSUFFICIENT_EVIDENCE no observed digest.
+// ConfirmedStates are the destination states that count as the established
+// success of a kind: a confirmed purchase order ("purchase") and a succeeded
+// restart job ("SUCCEEDED", Module 1 §5E). A v2 observation is MATCH only in
+// one of them; the verifier mirrors this list.
+var ConfirmedStates = map[string]bool{"purchase": true, "SUCCEEDED": true}
+
 func checkObservation(o *Observation) *Error {
 	matches := o.ObservedActionDigest != nil && *o.ObservedActionDigest == o.ExpectedActionDigest
 	if o.SchemaVersion == ExternalEvidenceVersion {
 		matches = matches && o.ObservedCompanyRef != nil && *o.ObservedCompanyRef == o.ExpectedCompanyRef &&
-			o.ObservedState != nil && *o.ObservedState == "purchase" && o.ObservedPermitDigest != nil && *o.ObservedPermitDigest == o.ExpectedPermitDigest
+			o.ObservedState != nil && ConfirmedStates[*o.ObservedState] && o.ObservedPermitDigest != nil && *o.ObservedPermitDigest == o.ExpectedPermitDigest
 	}
 	switch o.Status {
 	case "MATCH":
@@ -540,4 +778,198 @@ func sortedKeys(m map[string]any) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// An action profile is an action kind defined by a closed JSON Schema and a
+// small description instead of a Go struct (Module 1 build specification
+// §5 and §7). Every profile action carries the same envelope as the
+// purchase and restart actions (schema_version, crypto_profile, kind,
+// tenant_id, instruction_id, action_revision, actor_id, audience) followed
+// by its material fields, and is digested in its own domain, so a permit or
+// approval for one profile can never authorise another.
+//
+// The purchase action and the restart action keep their own structs and
+// bytes; nothing here changes them.
+type ActionProfile struct {
+	// Kind is the payload kind and digest domain ("action.software-deploy").
+	Kind Kind
+	// ActionKind is the value of the payload's kind field ("software.deploy").
+	ActionKind string
+	// Counterparty and Location name the fields holding the protected party
+	// and place of the action (the mandate's supplier_ids and delivery_ids
+	// scopes). Their revision fields carry the destination's protected
+	// revisions, read by the engine and never proposed.
+	Counterparty, CounterpartyRevision string
+	Location, LocationRevision         string
+	// Amount names the field holding the amount held in minor units; empty
+	// for a kind that holds no money.
+	Amount string
+	// Resolved lists further server-owned fields the engine fills from the
+	// destination's observer before review (the running base of a
+	// deployment). An issuer may not propose them.
+	Resolved []string
+	// Timestamps are checked like every other timestamp in the contract.
+	Timestamps []string
+	// ConfirmedState is the destination state that is this kind's only
+	// established success.
+	ConfirmedState string
+	// Check applies semantic rules the schema cannot state.
+	Check func(fields map[string]any) *Error
+	// SourceRecord, when set, names the material field that is this kind's
+	// source record: an instruction of the kind is accepted only when its
+	// source_record_id equals that field, so the instruction's source
+	// identity (tenant_id, source_system, source_record_id) is the record
+	// the action is for and two submissions naming the same record resolve
+	// to one instruction and one operation. It is a rule on the request,
+	// not part of the payload: no byte of any action changes.
+	SourceRecord string
+}
+
+// ProfileAction is a validated profile action: its profile and its fields
+// as strictly parsed (string, int64, bool, []any, map[string]any).
+type ProfileAction struct {
+	Profile *ActionProfile
+	Fields  map[string]any
+}
+
+// Str and Int read a field; a missing or ill-typed field is the zero value
+// (the schema has already required and typed every field).
+func (p *ProfileAction) Str(field string) string {
+	s, _ := p.Fields[field].(string)
+	return s
+}
+
+func (p *ProfileAction) Int(field string) int64 {
+	n, _ := p.Fields[field].(int64)
+	return n
+}
+
+// MarshalJSON renders the action's fields.
+func (p *ProfileAction) MarshalJSON() ([]byte, error) { return json.Marshal(p.Fields) }
+
+// EnvelopeFields are the fields every action carries before its material.
+var EnvelopeFields = []string{"schema_version", "crypto_profile", "kind", "tenant_id", "instruction_id", "action_revision", "actor_id", "audience"}
+
+// Profiles lists every registered action profile. A build that registers
+// none validates exactly the baseline kinds.
+var Profiles []*ActionProfile
+
+var (
+	// registryMu guards Profiles, AllKinds and schemasCompiled.
+	registryMu      sync.Mutex
+	schemasCompiled bool
+)
+
+// ProfileOf returns the profile whose payload kind is k.
+func ProfileOf(k Kind) *ActionProfile {
+	for _, p := range Profiles {
+		if p.Kind == k {
+			return p
+		}
+	}
+	return nil
+}
+
+// ProfileOfAction returns the profile whose action kind is actionKind.
+func ProfileOfAction(actionKind string) *ActionProfile {
+	for _, p := range Profiles {
+		if p.ActionKind == actionKind {
+			return p
+		}
+	}
+	return nil
+}
+
+// ServerOwned lists the fields of p an issuer may not propose: the envelope,
+// the protected revisions and the resolved fields.
+func (p *ActionProfile) ServerOwned() []string {
+	out := append([]string{}, EnvelopeFields...)
+	for _, f := range append([]string{p.CounterpartyRevision, p.LocationRevision}, p.Resolved...) {
+		if f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// MaterialFields lists the fields of p that are not envelope fields, sorted.
+func (p *ActionProfile) MaterialFields() []string {
+	envelope := map[string]bool{}
+	for _, f := range EnvelopeFields {
+		envelope[f] = true
+	}
+	out := []string{}
+	for f := range knownFields[p.Kind] {
+		if !envelope[f] {
+			out = append(out, f)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RegisterProfile adds an action profile: it derives the profile's closed
+// field set from its embedded schema, records its timestamp fields and
+// confirmed state, and adds its kind to AllKinds. It must be called during
+// package initialisation, before any payload is validated; it panics once
+// the schemas have been compiled, on a duplicate kind and on a profile
+// whose schema is missing or lacks a field the profile names.
+func RegisterProfile(p *ActionProfile) {
+	registryMu.Lock()
+	defer registryMu.Unlock()
+	if schemasCompiled {
+		panic("contract: profile " + string(p.Kind) + " registered after the schemas were compiled")
+	}
+	for _, k := range AllKinds {
+		if k == p.Kind {
+			panic("contract: payload kind " + string(p.Kind) + " is already registered")
+		}
+	}
+	for _, other := range Profiles {
+		if other.ActionKind == p.ActionKind {
+			panic("contract: action kind " + p.ActionKind + " is already registered")
+		}
+	}
+	raw, err := schemas.FS.ReadFile(string(p.Kind) + ".schema.json")
+	if err != nil {
+		panic("contract: profile " + string(p.Kind) + " has no schema: " + err.Error())
+	}
+	var doc struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		panic(err)
+	}
+	fields := map[string]bool{}
+	for f := range doc.Properties {
+		fields[f] = true
+	}
+	named := append(append([]string{}, EnvelopeFields...), p.Counterparty, p.CounterpartyRevision, p.Location)
+	named = append(append(named, p.Resolved...), p.Timestamps...)
+	for _, f := range []string{p.LocationRevision, p.Amount} {
+		if f != "" {
+			named = append(named, f)
+		}
+	}
+	for _, f := range named {
+		if !fields[f] {
+			panic("contract: profile " + string(p.Kind) + " schema lacks field " + f)
+		}
+	}
+	if knownFields == nil {
+		knownFields = map[Kind]map[string]bool{}
+	}
+	if timestampFields == nil {
+		timestampFields = map[Kind][]string{}
+	}
+	if ConfirmedStates == nil {
+		ConfirmedStates = map[string]bool{}
+	}
+	knownFields[p.Kind] = fields
+	timestampFields[p.Kind] = p.Timestamps
+	if p.ConfirmedState != "" {
+		ConfirmedStates[p.ConfirmedState] = true
+	}
+	Profiles = append(Profiles, p)
+	AllKinds = append(AllKinds, p.Kind)
 }

@@ -93,9 +93,28 @@ var wantOperations = map[string]string{
 	"POST /v1/recovery/reconcile":                              "reconcileRestore",
 	"POST /v1/recovery/resume":                                 "resumeWrites",
 	"POST /v1/instructions/{instruction_id}/approvals":         "recordApproval",
+	// Module 1 build §5A: read projections for Module 2.
+	"GET /v1/instructions/{instruction_id}/review": "reviewInstruction",
+	"GET /v1/dispatches/{op_ref}/detail":           "getDispatchDetail",
+	"GET /v1/dispatches":                           "listDispatches",
+	// Module 1 build §5B: policy publication and assessment ingestion.
+	"POST /v1/policies":                   "publishPolicy",
+	"GET /v1/policies/{route_id}":         "getPolicy",
+	"POST /v1/assessments":                "submitAssessment",
+	"GET /v1/assessments/{assessment_id}": "getAssessment",
+	// Module 1 build §5C: delegated grants.
+	"POST /v1/mandates/{mandate_id}/grants": "createGrant",
+	"GET /v1/grants/{grant_id}":             "getGrant",
+	"POST /v1/grants/{grant_id}/revoke":     "revokeGrant",
+	// Module 1 build §5D: typed resource pools.
+	"POST /v1/pools":                       "createPool",
+	"GET /v1/pools/{pool_id}":              "getPool",
+	"POST /v1/pools/{pool_id}/adjustments": "adjustPool",
+	// Module 1 build §5E: the action-kind registry.
+	"GET /v1/action-kinds": "listActionKinds",
 }
 
-var principalKinds = map[string]bool{"owner": true, "issuer": true, "actor": true, "observer": true, "operator": true}
+var principalKinds = map[string]bool{"owner": true, "issuer": true, "actor": true, "observer": true, "operator": true, "assessor": true}
 
 func TestOpenAPIIsVersion31(t *testing.T) {
 	if v := get(t, load(t), "openapi").(string); !strings.HasPrefix(v, "3.1.") {
@@ -219,7 +238,10 @@ func TestOpenAPISchemasAreClosed(t *testing.T) {
 				}
 			}
 			for k, c := range n {
-				if k == "examples" || k == "example" {
+				// An if subschema is a predicate on an object the enclosing
+				// schema already closes, not a shape of its own: closing it
+				// would make it match nothing and its then never apply.
+				if k == "examples" || k == "example" || k == "if" {
 					continue
 				}
 				walk(path+"/"+k, c)
@@ -273,7 +295,7 @@ func TestOpenAPIRequestsExcludeServerOwnedFields(t *testing.T) {
 	d := load(t)
 	forbidden := []string{"tenant_id", "actor_id", "issuer_id", "audience", "action_revision", "amount_minor", "supplier_revision", "target_url", "destination"}
 	for _, name := range []string{"MandateCreateRequest", "InstructionCreateRequest", "AmendmentRequest", "ProposedAction",
-		"FindingRequest", "RepairRequest", "ReviewRequest", "AnchorRepairRequest", "EmptyRequest"} {
+		"FindingRequest", "RepairRequest", "ReviewRequest", "AnchorRepairRequest", "EmptyRequest", "PolicyPublishRequest", "GrantCreateRequest", "PoolCreateRequest", "PoolAdjustmentRequest"} {
 		props := get(t, d, "components", "schemas", name, "properties").(doc)
 		for _, f := range forbidden {
 			if name == "MandateCreateRequest" && f == "audience" {

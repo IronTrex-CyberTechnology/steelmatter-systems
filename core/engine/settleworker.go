@@ -56,6 +56,10 @@ func (e *Engine) SettleDue(ctx context.Context) (int, error) {
 			return settled, ctx.Err()
 		}
 		switch {
+		case isLeaseRefusal(err):
+			// Another worker holds this operation's partition (worker
+			// leases, Module 1 B08). It is that worker's to settle; nothing
+			// was sent and the shared backoff is left alone.
 		case err == nil:
 			settled++
 			okTenants, okRecords = append(okTenants, c.tenant), append(okRecords, c.opRef)

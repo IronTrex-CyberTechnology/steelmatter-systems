@@ -80,9 +80,12 @@ var Catalogue = []CodeSpec{
 	{"PERMIT_EXPIRED", http.StatusForbidden, false, UseError, "Permit expired, rechecked after lock acquisition."},
 	{"SUPPLIER_NOT_PERMITTED", http.StatusOK, false, UseDeny, "Supplier outside the mandate."},
 	{"DELIVERY_NOT_PERMITTED", http.StatusOK, false, UseDeny, "Delivery point outside the mandate."},
-	{"CAPACITY_EXHAUSTED", http.StatusOK, false, UseDeny, "Shared allowance insufficient for the amount."},
+	{"CAPACITY_EXHAUSTED", http.StatusForbidden, false, UseBoth, "Shared allowance, or a bound typed resource pool (Module 1 §5D), is insufficient for the operation: a DENY reason at evaluation, 403 at admission (a rolling window full, a fenced pool or a missing hold)."},
 	{"APPROVAL_REQUIRED", http.StatusForbidden, false, UseBoth, "Above the tenant's approval threshold, the exact action needs an approval by an entitled approver (T17-T19)."},
 	{"APPROVAL_STALE", http.StatusForbidden, false, UseBoth, "The approval no longer matches the action, supplier or mandate, or its approver lost approval rights; a fresh decision is required (T17, T18)."},
+	{"POLICY_DENIED", http.StatusForbidden, false, UseBoth, "The active policy revision denies this action: a versioned rule matched, or a mandatory assessment is missing, stale, failed, shadow-only or bound to another subject (Module 1 §5B). The reasons are in the message."},
+	{"CEILING_EXCEEDED", http.StatusForbidden, false, UseBoth, "The amount exceeds the per-operation ceiling of the delegated grant lineage (Module 1 §5C)."},
+	{"CONTAINED", http.StatusForbidden, false, UseError, "An effective Module 2 containment fence covers the actor, mandate, source system or audience; new admission is refused and previously unsent work is settled by lookup only (migration 0028)."},
 
 	// State conflicts.
 	{"SOURCE_CONFLICT", http.StatusConflict, false, UseError, "Trusted source record already exists with a different creation request."},
@@ -93,6 +96,11 @@ var Catalogue = []CodeSpec{
 	{"SUPPLIER_REVISION_STALE", http.StatusConflict, false, UseError, "Protected supplier revision changed after authorisation; re-evaluation required."},
 	{"DELIVERY_REVISION_STALE", http.StatusConflict, false, UseError, "Protected delivery address revision changed after the action was built; amend and re-evaluate."},
 	{"PERMIT_NOT_ACTIVE", http.StatusConflict, false, UseError, "Permit was released, invalidated or consumed by a different action."},
+	{"ASSESSMENT_CONFLICT", http.StatusConflict, false, UseError, "An assessment with this ID was already recorded with different content; assessments are immutable (Module 1 §5B)."},
+	{"GRANT_REQUEST_CONFLICT", http.StatusConflict, false, UseError, "request_id was already used under this mandate for a different grant request (Module 1 §5C)."},
+	{"POOL_REQUEST_CONFLICT", http.StatusConflict, false, UseError, "pool_id or adjustment_id was already used with a different definition or adjustment (Module 1 §5D)."},
+	{"CAPACITY_BELOW_EXPOSURE", http.StatusConflict, false, UseError, "The adjusted capacity would fall below the pool's current exposure (held and consumed); existing holds are never released by an adjustment (Module 1 §5D)."},
+	{"GRANT_SCOPE_EXCEEDS_PARENT", http.StatusUnprocessableEntity, false, UseError, "A child grant may only narrow its parent: an actor, supplier, delivery, ceiling or validity window lies outside the parent's effective scope (Module 1 §5C)."},
 }
 
 var byCode = func() map[string]CodeSpec {

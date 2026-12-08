@@ -49,6 +49,13 @@ type env struct {
 type envOpts struct {
 	permitTTL time.Duration
 	limiter   *api.Limiter // per-principal quota; nil = none
+	// flight gives the service key the SM-FLIGHT+JWS purpose, so the engine
+	// records flight records (build specification B11). Off by default: a
+	// deployment without it exports exactly the bundles it did before.
+	flight bool
+	// harness is a database a test prepared itself (an upgrade rehearsal's);
+	// nil provisions a fresh one.
+	harness *dbtest.Harness
 }
 
 // newEnv provisions a database, synthetic keys, principals and suppliers and
@@ -62,11 +69,20 @@ func newEnv(t *testing.T, o ...envOpts) *env {
 	if len(o) > 0 {
 		opts.limiter = o[0].limiter
 	}
-	h := dbtest.New(t)
+	var h *dbtest.Harness
+	if len(o) > 0 && o[0].harness != nil {
+		h = o[0].harness
+	} else {
+		h = dbtest.New(t)
+	}
 	e := &env{t: t, h: h, keysDir: t.TempDir(), tokens: map[string]string{}}
 	now := time.Now()
+	service := []string{"SM-PERMIT+JWS", "SM-EXECUTION+JWS", "SM-CONTROL+JWS"}
+	if len(o) > 0 && o[0].flight {
+		service = append(service, "SM-FLIGHT+JWS")
+	}
 	for name, purposes := range map[string][]string{
-		"steelmatter-service":  {"SM-PERMIT+JWS", "SM-EXECUTION+JWS"},
+		"steelmatter-service":  service,
 		"synthetic-owner":      {"SM-MANDATE+JWS"},
 		"steelmatter-observer": {"SM-OBSERVATION+JWS"},
 	} {

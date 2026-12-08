@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,11 +138,15 @@ func gateCheck(r *engine.GateReport, name string) engine.GateCheck {
 
 // ---- database-level restore of the engine database ----
 
+var snapSeq atomic.Int64
+
 // snapshotEngine takes a point-in-time copy of the whole engine database.
 func (e *env) snapshotEngine() string {
 	e.t.Helper()
 	ctx := context.Background()
-	snap := e.h.DB.Name + "_snap" + fmt.Sprint(time.Now().UnixNano()%100000)
+	// A counter, not the clock: macOS clocks tick in microseconds, so two
+	// snapshots in one test could get the same UnixNano()%100000.
+	snap := e.h.DB.Name + "_snap" + fmt.Sprint(snapSeq.Add(1))
 	admin := e.clusterAdmin()
 	defer admin.Close(ctx)
 	e.dropEngineConnections(admin)

@@ -37,10 +37,10 @@ func (e *Engine) Simulate(ctx context.Context, p auth.Principal, instructionID s
 		if err := e.checkClock(ctx, tx); err != nil {
 			return err
 		}
-		var mandateID, actor, sourceSystem string
+		var mandateID, actor, sourceSystem, grantID string
 		var current int64
-		err := tx.QueryRow(ctx, `SELECT mandate_id, actor_id, source_system, current_revision FROM steelmatter.instructions
-			WHERE tenant_id = $1 AND instruction_id = $2`, p.Tenant, instructionID).Scan(&mandateID, &actor, &sourceSystem, &current)
+		err := tx.QueryRow(ctx, `SELECT mandate_id, actor_id, source_system, current_revision, COALESCE(grant_id, '') FROM steelmatter.instructions
+			WHERE tenant_id = $1 AND instruction_id = $2`, p.Tenant, instructionID).Scan(&mandateID, &actor, &sourceSystem, &current, &grantID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fault("NOT_FOUND", "instruction not found")
 		}
@@ -57,9 +57,10 @@ func (e *Engine) Simulate(ctx context.Context, p auth.Principal, instructionID s
 		}
 		var aStatus, supplier, delivery, actionDigest string
 		var supplierRev, amount int64
-		err = tx.QueryRow(ctx, `SELECT status, supplier_id, supplier_revision, delivery_id, amount_minor, action_digest FROM steelmatter.action_revisions
+		var canonical []byte
+		err = tx.QueryRow(ctx, `SELECT status, supplier_id, supplier_revision, delivery_id, amount_minor, action_digest, action_canonical FROM steelmatter.action_revisions
 			WHERE tenant_id = $1 AND instruction_id = $2 AND action_revision = $3`, p.Tenant, instructionID, revision).
-			Scan(&aStatus, &supplier, &supplierRev, &delivery, &amount, &actionDigest)
+			Scan(&aStatus, &supplier, &supplierRev, &delivery, &amount, &actionDigest, &canonical)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fault("REVISION_STALE", "action revision %d does not exist", revision)
 		}
@@ -98,6 +99,20 @@ func (e *Engine) Simulate(ctx context.Context, p auth.Principal, instructionID s
 		case !contains(m.Delivery, delivery):
 			return deny("DELIVERY_NOT_PERMITTED")
 		}
+		scope, err := e.grantScopeFor(ctx, tx, p.Tenant, grantID, mandateID, "", m)
+		if err != nil {
+			return err
+		}
+		if err := m.requireActionKind(kindOf(canonical), scope); err != nil {
+			return err
+		}
+		if scope != nil {
+			if reason, msg := grantDenial(*scope, actor, supplier, delivery, amount); reason == "ACTOR_MISMATCH" {
+				return fault(reason, "%s", msg)
+			} else if reason != "" {
+				return deny(reason)
+			}
+		}
 		if liveSupplierRev != supplierRev || supplierStatus != "ACTIVE" {
 			return fault("SUPPLIER_REVISION_STALE", "protected supplier revision changed; amend and re-evaluate")
 		}
@@ -106,15 +121,35 @@ func (e *Engine) Simulate(ctx context.Context, p auth.Principal, instructionID s
 		} else if reason != "" {
 			return deny(reason)
 		}
+		// Module 1 §5B: the policy decision as evaluation would take it now.
+		if pol, err := e.policyGuard(ctx, tx, p.Tenant, ""); err != nil {
+			return err
+		} else if pol != nil {
+			f, err := factsFromAction(canonical, actionDigest, liveSupplierRev)
+			if err != nil {
+				return err
+			}
+			out, err := e.decidePolicy(ctx, tx, p.Tenant, pol, f, stageEvaluation, false)
+			if err != nil {
+				return err
+			}
+			if reason, _, err := e.policyGate(ctx, tx, p.Tenant, out, f, m, actor); err != nil {
+				return err
+			} else if reason != "" {
+				return deny(reason)
+			}
+		}
 		// The same branches as evaluate: return or complete the live issuance,
 		// otherwise count what releasing it would return to the allowance.
 		var released int64
+		var replacingOp string
 		if live != nil {
-			if (live.Status == "ACTIVE" || live.Status == "UNSIGNED") && !live.Expired && live.Epoch == m.Epoch {
+			if !live.Expired && live.Epoch == m.Epoch && (live.Status == "UNSIGNED" ||
+				(live.Status == "ACTIVE" && live.JWS != nil && e.permitKeyCurrent(*live.JWS))) {
 				res = &SimulationResult{Simulation: true, Decision: "PERMIT_WOULD_ISSUE"}
 				return nil
 			}
-			released = live.Amount
+			released, replacingOp = live.Amount, live.OperationID
 		}
 		var available int64
 		var mandateUsable bool
@@ -127,6 +162,13 @@ func (e *Engine) Simulate(ctx context.Context, p auth.Principal, instructionID s
 		}
 		if available+released < amount {
 			return deny("CAPACITY_EXHAUSTED")
+		}
+		pools, err := readBoundPools(ctx, tx, p.Tenant, mandateID, chainIDs(scope), "", replacingOp)
+		if err != nil {
+			return err
+		}
+		if reason, _ := pools.forAmount(amount).refusal(amount); reason != "" {
+			return deny(reason)
 		}
 		if !mandateUsable {
 			return deny("MANDATE_EXPIRED") // expires before a permit could be used

@@ -5,6 +5,27 @@
 **Open source · Apache-2.0.** Run the R1 engine, TypeScript SDK, MCP adapter, recovery tools and offline evidence verifier. [Start the quickstart](docs/quickstart.md).
 **IronTrex Enterprise.** Bring a workflow to IronTrex for connector integration, staging qualification, managed deployment and ongoing recovery support. [Discuss a deployment](https://www.irontrex.com/steelmatter?interest=enterprise#evaluation-request).
 
+## Try it: connect a service you control
+
+The fastest way to see the controls work is the service-restart developer preview. It needs Go, Node and PostgreSQL (pinned in [versions.env](versions.env)); it needs no Odoo, and nothing under `core/` is edited.
+
+```bash
+export STEELMATTER_ADMIN_URL='postgres://USER@localhost:5432/postgres?sslmode=disable'   # or run scripts/dev-postgres
+(cd packages/verifier && npm ci --ignore-scripts)
+scripts/restart-quickstart
+```
+
+The script starts Steelmatter, a disposable restart destination and a small service, then drives three scenarios and audits the signed evidence offline. Restarts are counted from a log the service writes itself, not from anything Steelmatter stores. Measured on this build, with the bundled service and with a second service kept outside the repository:
+
+| What the agent did | Restarts counted by the service |
+| --- | --- |
+| Changed the approved target (another region, another service) after approval | **0**: both submissions were refused |
+| Sent the approved restart, lost the reply, then retried | **exactly 1**: the operation stayed `UNRESOLVED` until the destination could be read, then `COMMITTED` |
+
+`steelmatter-verify audit` exits 0 for the committed restart and 1 for an operation whose outcome is still unknown. The `steelmatter-ci` check repeats the run against a second service on every change. To use a service of your own, and for the limits of this preview, see [docs/service-restart-quickstart.md](docs/service-restart-quickstart.md) and the [release notes](RELEASE_NOTES.md).
+
+Purchasing remains the business example: the R1 reference runs the same controls against Odoo 18 purchase orders, where an approval binds exact order terms, agents share a spending limit and a lost reply resolves to a single order. Start with the [purchasing quickstart](docs/quickstart.md).
+
 ## Module 1 · Protected Agent Actions
 
 **What happens when the release agent loses the deploy response?** In the deployment sandbox, the team approves revision A for a specific service. The agent submits revision B and Steelmatter refuses it before dispatch. It then deploys A, but the reply is lost. The rollout slot stays reserved. Steelmatter checks the running revision and rollout count at the destination, confirms that A ran once, and releases the slot once. The operator can see which revision was approved, which ran, and what evidence closed the operation.
@@ -49,7 +70,7 @@ The service is written in Go ([ADR-001](docs/adr/ADR-001-go-service.md)). Start 
 - **SDK:** `packages/sdk` is a typed client for the R0 and R1 HTTP APIs, with timeouts and contract-aware retries; see [packages/sdk/README.md](packages/sdk/README.md). 
 - **MCP adapter:** `adapters/mcp` is a thin stdio MCP server forwarding authenticated calls through the SDK; the service enforces assigned-actor execution and ADR-002 read access; see [adapters/mcp/README.md](adapters/mcp/README.md).
 - **Evidence replay:** replay a recorded execution trace and verify its signed evidence in your browser; see [demo/README.md](demo/README.md).
-- **Acceptance reporting:** the active `r1-engine` gate is defined in [ci/required.json](ci/required.json). It requires 527 test identities across seven phases. The separate real-Odoo gate runs external execution and recovery scenarios. Required identities, executed assertions and independent QA cases are different counts; report them separately.
+- **Acceptance reporting:** the active `r1-engine` gate is defined in [ci/required.json](ci/required.json). It requires 534 test identities across seven phases, including the five `service.restart` destination tests. The separate real-Odoo gate runs external execution and recovery scenarios. Required identities, executed assertions and independent QA cases are different counts; report them separately.
 - **Distribution:** Apache-2.0 source. The TypeScript SDK, verifier and MCP adapter ship as source for local workspace builds. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the supported scope.
 
 ## Requirements
@@ -83,6 +104,8 @@ The admin URL needs `CREATEDB` and `CREATEROLE`. Each integration test creates i
 | `scripts/ci` | All phases required by the active stage, then the aggregate gate → `.out/results.json` |
 | `node packages/verifier/src/cli.ts verify --trust T --bundle B` | Verify an evidence bundle offline (see [docs/evidence.md](docs/evidence.md)) |
 | `scripts/demo` | One-command demonstration from a clean state |
+| `scripts/restart-quickstart` | Service-restart quickstart from a clean state: your own disposable service, a changed target, a lost reply and the offline audit → `.out/restart-quickstart.json` |
+| `node packages/verifier/src/cli.ts audit --trust T --bundle B` | Audit a completed operation offline: exit 0 only for trusted, linked, chronologically consistent evidence with a matching observation |
 | `go run ./cmd/smdemo setup\|run\|reset` | Demo client against a running service |
 | `go run ./cmd/smci report` | Stage checkpoint report (default `sprint-day4`) |
 | `scripts/package` | Build `steelmatter` and `smkeys` into `dist/` with SHA-256 sums |
@@ -105,7 +128,8 @@ The gate fails when a required phase is missing, any test fails, is skipped or d
 
 ## Layout
 ```
-cmd/                 steelmatter (service), smkeys (synthetic keys), smci (CI gate), smvectors (golden vectors)
+cmd/                 steelmatter (service), smkeys (synthetic keys), smci (CI gate), smvectors (golden vectors),
+                     smrestartd (disposable restart destination), smrestartdemo (restart quickstart client), smlossproxy (lost-reply proxy)
 core/                engine packages: contract (parser, payloads, canonical, JWS), db (roles, migrations),
                      dbtest (harness), keys (trust store), httpapi (error catalogue), server
 api/                 openapi.yaml (closed OpenAPI 3.1) and its consistency tests
@@ -113,6 +137,8 @@ schemas/             the five payload JSON Schemas (packet, unchanged)
 packages/verifier/   standalone TypeScript verifier (@irontrex/steelmatter-verifier, private)
 packages/sdk/        typed TypeScript API client (@irontrex/steelmatter-sdk, private); see its README
 adapters/mcp/        thin MCP adapter for an actor agent over stdio (@irontrex/steelmatter-mcp, private)
+destinations/        odoo (R1 sandbox and module), restart (disposable restart destination)
+examples/            procurement (R0 reference client), service-restart (worker launcher and example service)
 fixtures/            packet examples and golden vectors
 prototypes/locking/  I02 locking prototype (PROTOTYPE, not product)
 tests/conformance/   cross-language conformance suite

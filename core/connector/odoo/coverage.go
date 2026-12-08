@@ -2,8 +2,14 @@ package odoo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"sort"
 	"time"
+
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector"
 )
 
 // Coverage postures (build guide step 5).
@@ -84,3 +90,30 @@ func (c *Connector) Coverage(ctx context.Context) Coverage {
 	}
 	return cov
 }
+
+// Fingerprint implements connector.Fingerprinter (M1-T22): the add-on
+// versions, the identities' privileges and the writer topology as the
+// coverage report states them. An uninspectable destination is an error,
+// never an empty fingerprint that would look like a change.
+func (c *Connector) Fingerprint(ctx context.Context) (connector.Fingerprint, error) {
+	cov := c.Coverage(ctx)
+	if !cov.Verified {
+		return connector.Fingerprint{}, errors.New("odoo: the destination could not be inspected: " + cov.Reason)
+	}
+	f := connector.Fingerprint{Destination: cov.Database, AddOns: map[string]string{cov.Module.Name: cov.Module.Version, "odoo": cov.Module.Odoo},
+		Privileges: []string{"executor:sm_create", "executor:sm_fence", "executor:sm_readiness", "observer:sm_coverage", "observer:sm_list_since", "observer:sm_lookup", "observer:sm_observe"},
+		Topology:   "single-company:" + cov.Incarnation}
+	if len(cov.Identities) > 0 {
+		sum := sha256.Sum256(cov.Identities)
+		f.Privileges = append(f.Privileges, "identities:"+hex.EncodeToString(sum[:]))
+	}
+	for _, r := range cov.Routes {
+		if r.Posture == PostureUnprotected {
+			f.Privileges = append(f.Privileges, "route-unprotected:"+r.ID)
+		}
+	}
+	sort.Strings(f.Privileges)
+	return f, nil
+}
+
+var _ connector.Fingerprinter = (*Connector)(nil)

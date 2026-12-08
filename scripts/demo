@@ -28,7 +28,7 @@ COMMIT="$(source_commit)"
 for c in steelmatter smkeys smdemo; do go build -trimpath -ldflags "-X main.buildCommit=$COMMIT" -o "$DIR/bin/$c" "./cmd/$c"; done
 
 log "generating synthetic signing keys"
-"$DIR/bin/smkeys" generate -dir "$DIR/keys" -name steelmatter-service -purpose SM-PERMIT+JWS -purpose SM-EXECUTION+JWS >/dev/null
+"$DIR/bin/smkeys" generate -dir "$DIR/keys" -name steelmatter-service -purpose SM-PERMIT+JWS -purpose SM-EXECUTION+JWS -purpose SM-CONTROL+JWS >/dev/null
 "$DIR/bin/smkeys" generate -dir "$DIR/keys" -name synthetic-owner -purpose SM-MANDATE+JWS >/dev/null
 "$DIR/bin/smkeys" generate -dir "$DIR/keys" -name steelmatter-observer -purpose SM-OBSERVATION+JWS >/dev/null
 

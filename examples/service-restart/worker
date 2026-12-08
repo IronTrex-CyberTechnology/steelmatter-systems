@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Worker launcher for smrestartd (SMRESTARTD_WORKER_BIN).
+#
+# smrestartd starts one process per (service, region) as
+#     worker -service SERVICE -region REGION
+# This launcher finds an executable named SERVICE and replaces itself with
+# it, so the process smrestartd supervises is your service. It looks in
+# SMRESTART_SERVICES_DIR first (your own services, outside this repository),
+# then in the services/ directory next to this file.
+#
+# The executable gets SMRESTART_SERVICE and SMRESTART_REGION in its
+# environment and must:
+#   1. listen on a loopback port of its choice and print "port=N" on stdout;
+#   2. answer GET /healthz with status 200 once it is ready;
+#   3. exit on SIGTERM.
+set -euo pipefail
+[[ "${1:-}" == "worker" ]] || { echo "usage: worker -service SERVICE -region REGION" >&2; exit 2; }
+shift
+service="" region=""
+while (($#)); do
+  case "$1" in
+    -service) service="${2:-}"; shift 2 ;;
+    -region) region="${2:-}"; shift 2 ;;
+    *) echo "worker: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+[[ "$service" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$region" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "worker: invalid service or region" >&2; exit 2; }
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+for dir in "${SMRESTART_SERVICES_DIR:-}" "$here/services"; do
+  [[ -n "$dir" && -f "$dir/$service" && -x "$dir/$service" ]] || continue
+  export SMRESTART_SERVICE="$service" SMRESTART_REGION="$region"
+  exec "$dir/$service"
+done
+echo "worker: no executable named $service in SMRESTART_SERVICES_DIR or $here/services" >&2
+exit 1

@@ -62,6 +62,15 @@ jobs:
           GOTOOLCHAIN: local
         run: scripts/ci
 
+      - name: Service-restart quickstart against a second disposable service
+        env:
+          STEELMATTER_ADMIN_URL: postgres://postgres:ci-disposable@localhost:5432/postgres?sslmode=disable
+          GOTOOLCHAIN: local
+        run: |
+          mkdir -p "$RUNNER_TEMP/my-services"
+          cp examples/service-restart/services/hello-service "$RUNNER_TEMP/my-services/billing-worker"
+          SMRESTART_SERVICES_DIR="$RUNNER_TEMP/my-services" RESTART_SERVICE=billing-worker scripts/restart-quickstart
+
       - name: Upgrade a database created by public main d6f730e and compare with a fresh installation
         env:
           STEELMATTER_TEST_ADMIN_URL: postgres://postgres:ci-disposable@localhost:5432/postgres?sslmode=disable

@@ -118,9 +118,10 @@ func Provision(ctx context.Context, adminURL, name string) (*Database, error) {
 	return d, nil
 }
 
-// Upgrade brings an existing anchor's functions up to date without touching
-// any record: it replaces anchor.append_destination (R1-DEF-14: no new
-// CREATE_INTENT while engine writes are off). anchorAdminURL is a postgres://
+// Upgrade brings an existing anchor's functions and allowed record types up
+// to date without touching any record: it replaces anchor.append_destination
+// (R1-DEF-14: no new CREATE_INTENT while engine writes are off) and widens
+// the engine stream's record types. anchorAdminURL is a postgres://
 // URL for the anchor database's owner. Safe to run more than once.
 func Upgrade(ctx context.Context, anchorAdminURL string) error {
 	conn, err := pgx.Connect(ctx, anchorAdminURL)
@@ -129,6 +130,15 @@ func Upgrade(ctx context.Context, anchorAdminURL string) error {
 	}
 	defer conn.Close(ctx)
 	if _, err := conn.Exec(ctx, appendDestinationSQL); err != nil {
+		return fmt.Errorf("anchor upgrade: %w", err)
+	}
+	// Module 3 Gate 0: the engine stream also witnesses the Qualification
+	// Envelope head and revocations. Only the list of allowed record types
+	// changes; existing records satisfy the wider list.
+	if _, err := conn.Exec(ctx, `ALTER TABLE anchor.engine_records DROP CONSTRAINT IF EXISTS engine_records_record_type_check;
+		ALTER TABLE anchor.engine_records ADD CONSTRAINT engine_records_record_type_check
+			CHECK (record_type IN ('DISPATCH_INTENT', 'OUTCOME', 'WRITE_STATE', 'OPERATOR_FINDING',
+				'REPAIR_EVIDENCE', 'REPAIR_REVIEWED', 'REPAIR_CONFIRMED', 'QUALIFICATION_HEAD', 'QUALIFICATION_REVOCATION'))`); err != nil {
 		return fmt.Errorf("anchor upgrade: %w", err)
 	}
 	return nil

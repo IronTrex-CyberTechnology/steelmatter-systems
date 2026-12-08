@@ -149,7 +149,11 @@ func TestSecDef003ObserverWorkerIsolatesFailingRecord(t *testing.T) {
 }
 
 func TestSecDef005CleanupWorkerIsolatesFailingRecord(t *testing.T) {
-	e := newEnv(t, envOpts{permitTTL: time.Second})
+	// Four seconds, not one: the two permits below are each issued, signed
+	// and persisted inside that lifetime, and on a busy runner one second
+	// was not always enough (PERMIT_EXPIRED before the signature was
+	// persisted, run 44692870153). The test still waits for both to expire.
+	e := newEnv(t, envOpts{permitTTL: 4 * time.Second})
 	stuck := e.permittedIn("other-org", "owner-x", "issuer-x", "agent-x", "po-other-001")
 	healthy := e.permittedIn(tenant, "owner-a", "issuer-a", "agent-a", "po-request-001")
 	e.waitExpired(stuck.permitID)

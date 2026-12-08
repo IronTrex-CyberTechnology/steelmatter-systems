@@ -17,6 +17,8 @@ const (
 	ApprovalBeforeCommit        = "approval.before_commit"         // decision recorded under lock, transaction not committed
 	AdmissionAfterLocks         = "admission.after_locks"          // all admission locks held, before rechecks
 	AdmissionAfterTargetInsert  = "admission.after_target_insert"  // order row inserted, transaction not committed
+	FenceBeforeCommit           = "fence.before_commit"            // G0-1: admission fence about to be written; the engine cannot put the freeze in force
+	RecoveryEnumeratePage       = "recovery.enumerate_page"        // G0-2: a page of a journal-only tenant's records is about to be read
 	AdmissionAfterCommit        = "admission.after_commit"         // committed, response not yet sent
 	RevokeAfterLock             = "revoke.after_lock"              // mandate locked, before revocation writes
 	CleanupAfterLocks           = "cleanup.after_locks"            // cleanup locks held, before rechecks
@@ -26,7 +28,10 @@ const (
 	ObserverBeforeReadback      = "observer.before_readback"       // observer key checked, readback not yet run
 	ObserverBeforeStore         = "observer.before_store"          // readback signed, observation not yet stored
 	DispatchBeforeCommit        = "dispatch.before_commit"         // R1 dispatch intent written, transaction not committed
+	SettleBeforeSend            = "settle.before_send"             // R1 queued operation loaded as live, final pre-send check not yet run
 	SettleBeforeRecord          = "settle.before_record"           // R1 destination reply received, outcome not yet recorded
+	SettleBeforeRecordCommit    = "settle.before_record_commit"    // W6: dispatch status and bucket move written, transaction not committed
+	EscalationAfterConsume      = "escalation.after_consume"       // DigiAuth approval consumed and committed, dispatch not yet run
 )
 
 // Inject runs the action registered for name, if any. A returned error

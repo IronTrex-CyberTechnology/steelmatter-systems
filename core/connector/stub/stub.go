@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/actionkind"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector"
 )
 
@@ -97,9 +98,11 @@ type Stub struct {
 	failBlock      map[string]int // op_ref -> fences whose BLOCK write fails
 	loseCreateDone map[string]int // op_ref -> creates whose best-effort CREATE_DONE write is lost
 
-	outOfScope map[string]string   // op_ref -> scope reason the module refuses with (D1 v1.3)
-	notReady   string              // readiness reason to report, if set
-	foreign    []connector.ListRow // orders created outside Steelmatter
+	outOfScope  map[string]string             // op_ref -> scope reason the module refuses with (D1 v1.3)
+	notReady    string                        // readiness reason to report, if set
+	foreign     []connector.ListRow           // orders created outside Steelmatter
+	duplicates  map[string][]*connector.Order // op_ref -> further rows carrying the same op_ref (M1-T15)
+	fingerprint *connector.Fingerprint        // the destination's qualification fingerprint (M1-T22)
 }
 
 // Snapshot is a destination backup: the in-Odoo state only.
@@ -121,8 +124,52 @@ func New() *Stub {
 func NewWithProof(p connector.RestoreProof) *Stub {
 	return &Stub{ops: map[string]*record{}, supplierRev: map[string]int64{}, deliveryRev: map[string]int64{}, unmapped: map[string]bool{}, taxBP: map[string]int64{},
 		itemTaxes: map[string]string{}, dropReply: map[string]int{}, unreachable: map[string]int{},
-		proof: p, failCommit: map[string]int{}, failBlock: map[string]int{}, loseCreateDone: map[string]int{}, outOfScope: map[string]string{}}
+		proof: p, failCommit: map[string]int{}, failBlock: map[string]int{}, loseCreateDone: map[string]int{}, outOfScope: map[string]string{},
+		duplicates: map[string][]*connector.Order{}}
 }
+
+// AddDuplicateOrder adds a second destination row carrying opRef (an
+// adversarial destination, M1-T15): a copy of the committed order changed
+// by change, reported in every later result as a duplicate.
+func (s *Stub) AddDuplicateOrder(opRef string, change func(*connector.Order)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec := s.ops[opRef]
+	if rec == nil || rec.order == nil {
+		return false
+	}
+	s.nextOrder++
+	dup := *rec.order
+	dup.Lines = append([]connector.Line(nil), rec.order.Lines...)
+	dup.ID = fmt.Sprintf("PO%05d", s.nextOrder)
+	if change != nil {
+		change(&dup)
+	}
+	s.duplicates[opRef] = append(s.duplicates[opRef], &dup)
+	s.seq++
+	return true
+}
+
+// SetFingerprint sets the destination's qualification fingerprint (M1-T22).
+func (s *Stub) SetFingerprint(f connector.Fingerprint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fingerprint = &f
+}
+
+// Fingerprint implements connector.Fingerprinter.
+func (s *Stub) Fingerprint(_ context.Context) (connector.Fingerprint, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fingerprint != nil {
+		return *s.fingerprint, nil
+	}
+	return connector.Fingerprint{Destination: "stub", AddOns: map[string]string{"stub": "1"},
+		Privileges: []string{"executor:sm_create", "executor:sm_fence", "executor:sm_readiness", "observer:sm_list_since", "observer:sm_lookup", "observer:sm_observe"},
+		Topology:   "single-backend"}, nil
+}
+
+var _ connector.Fingerprinter = (*Stub)(nil)
 
 // SetAnchorUnavailable makes the destination's restore-proof record
 // unreadable and unwritable (or available again).
@@ -350,6 +397,17 @@ func (s *Stub) StateOf(opRef string) State {
 // Creates is the number of orders the destination has ever created.
 func (s *Stub) Creates() int { s.mu.Lock(); defer s.mu.Unlock(); return s.creates }
 
+// ConditionalRevisionWrite implements connector.ConditionalWriter: like the
+// Odoo module, the purchase create compares the bound supplier revision
+// (when the destination owns it) and delivery address revision under the
+// per-op_ref lock and refuses with REFUSED_SUPPLIER_STALE on a difference.
+// Other kinds are not conditional here.
+func (s *Stub) ConditionalRevisionWrite(kind string) bool {
+	return kind == "" || kind == actionkind.PurchaseOrderIssue
+}
+
+var _ connector.ConditionalWriter = (*Stub)(nil)
+
 // Head is the destination's current sequence.
 func (s *Stub) Head() int64 { s.mu.Lock(); defer s.mu.Unlock(); return s.seq }
 
@@ -385,6 +443,11 @@ func (s *Stub) result(ctx context.Context, opRef, call string, o connector.Outco
 			o.Lines = append([]connector.Line(nil), rec.order.Lines...)
 			r.Destination = &o
 		}
+	}
+	for _, d := range s.duplicates[opRef] {
+		o := *d
+		o.Lines = append([]connector.Line(nil), d.Lines...)
+		r.Duplicates = append(r.Duplicates, o)
 	}
 	return r
 }
@@ -735,6 +798,12 @@ func (s *Stub) Observe(_ context.Context, a connector.Action) (connector.Result,
 		c := *o
 		c.Lines = append([]connector.Line(nil), o.Lines...)
 		r.Destination = &c
+		for _, d := range s.duplicates[a.OpRef] {
+			dup := *d
+			dup.Lines = append([]connector.Line(nil), d.Lines...)
+			r.Duplicates = append(r.Duplicates, dup)
+			r.Outcome = connector.Mismatch // more than one row can never attest the action
+		}
 	}
 	return r, nil
 }

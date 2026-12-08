@@ -466,6 +466,21 @@ func (e *Engine) ReconcileRestore(ctx context.Context, c connector.Connector) (*
 		return nil, err
 	}
 	rep := &ReconcileReport{Unconfirmed: v.unconfirmedOps()}
+	// The anchor holds work this database lacks, or a final status it does
+	// not show: the engine database was restored. Its send markers are those
+	// of the backup and no longer prove that an open operation was never
+	// sent, so none is released as unsent. They are replaced before anything
+	// is settled, durably: the worker that settles later reads the same row.
+	for _, sig := range v.signals() {
+		if sig.Code != SignalEngineMissingOperation && sig.Code != SignalEngineStatusBehind {
+			continue
+		}
+		if _, err := e.Pool.Exec(ctx, `UPDATE steelmatter.dispatches SET last_outcome = $1, updated_at = clock_timestamp()
+			WHERE status IN ('PENDING', 'UNRESOLVED') AND last_outcome = $2`, OutcomeRestored, OutcomeQueued); err != nil {
+			return nil, unavailable(err)
+		}
+		break
+	}
 	budget := newBudget(ctx)
 	keys := make([]dispKey, 0, len(v.intents))
 	for k := range v.intents {
@@ -630,6 +645,15 @@ func (e *Engine) recreateDispatchOpt(ctx context.Context, ir anchor.IntentRecord
 			ir.Tenant, ir.OpRef).Scan(&exists); err != nil || exists {
 			return err
 		}
+		if ir.Resources != nil && ir.Resources.GrantID != "" {
+			chain, err := loadGrantChain(ctx, tx, ir.Tenant, ir.Resources.GrantID, "")
+			if err != nil {
+				return fault("REVISION_STALE", "REBUILD_REFUSED GRANT_LINEAGE_UNPROVEN: %s: %v", ir.OpRef, err)
+			}
+			if chain.Digest() != ir.Resources.ChainDigest {
+				return fault("REVISION_STALE", "REBUILD_REFUSED GRANT_LINEAGE_DIFFERS: %s", ir.OpRef)
+			}
+		}
 		var status string
 		var amount int64
 		err = tx.QueryRow(ctx, `SELECT status, amount_minor FROM steelmatter.issuances WHERE tenant_id = $1 AND permit_id = $2 FOR UPDATE`,
@@ -649,6 +673,18 @@ func (e *Engine) recreateDispatchOpt(ctx context.Context, ir anchor.IntentRecord
 		}
 		if amount != ir.AmountMinor {
 			return fault("REVISION_STALE", "PERMIT_AMOUNT_DIFFERS: permit %s holds %d minor units, the anchor's intent %d", ir.PermitID, amount, ir.AmountMinor)
+		}
+		if err := restoreAdmissionResources(ctx, tx, ir); err != nil {
+			return err
+		}
+		// The envelope generation the admission was decided under, from the
+		// witnessed intent: the rebuilt operation keeps its binding.
+		if ir.QualificationGeneration > 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO steelmatter.qualification_decisions (tenant_id, op_ref, boundary, generation, payload_sha256, state, reason)
+				VALUES ($1, $2, 'admission', $3, $4, 'ADMIT', 'RESTORED_FROM_WITNESSED_INTENT') ON CONFLICT (tenant_id, op_ref, boundary) DO NOTHING`,
+				ir.Tenant, ir.OpRef, ir.QualificationGeneration, ir.QualificationPayloadSHA256); err != nil {
+				return err
+			}
 		}
 		from := "reserved_minor"
 		switch status {
@@ -697,6 +733,15 @@ func (e *Engine) recreateDispatchOpt(ctx context.Context, ir anchor.IntentRecord
 				[]any{newID("evt"), ir.Tenant, recoveredEvent, ir.OpRef, payload, now}},
 		} {
 			if _, err := tx.Exec(ctx, s.sql, s.args...); err != nil {
+				return err
+			}
+		}
+		if len(ir.PolicyBinding) > 0 {
+			var b PolicyBindingRecord
+			if err := json.Unmarshal(ir.PolicyBinding, &b); err != nil {
+				return fault("REVISION_STALE", "REBUILD_REFUSED POLICY_BINDING_INVALID: operation %s: %v", ir.OpRef, err)
+			}
+			if err := restoreAdmissionDecision(ctx, tx, ir.Tenant, ir.OpRef, ir.InstructionID, ir.ActionRevision, ir.ActionDigest, &b); err != nil {
 				return err
 			}
 		}
@@ -951,7 +996,8 @@ func (e *Engine) TryResume(ctx context.Context, c connector.Connector) (*GateRep
 
 // bucketProblems rebuilds every mandate's buckets from its records and
 // reports any that differ from the stored buckets: committed = consumed
-// permits without a dispatch (R0) plus COMMITTED dispatches; unresolved =
+// permits without a dispatch (R0) plus COMMITTED dispatches at their final
+// charge (the whole amount for a record that has only its ceiling); unresolved =
 // PENDING, UNRESOLVED, HELD and MISMATCH dispatches; reserved = unsigned and
 // active permits; available = the rest of the limit, never negative.
 func (e *Engine) bucketProblems(ctx context.Context) ([]string, error) {
@@ -961,7 +1007,7 @@ func (e *Engine) bucketProblems(ctx context.Context) ([]string, error) {
 				AND i.status IN ('UNSIGNED', 'ACTIVE')), 0),
 			COALESCE((SELECT sum(i.amount_minor) FROM steelmatter.issuances i WHERE i.tenant_id = m.tenant_id AND i.mandate_id = m.mandate_id
 				AND i.status = 'CONSUMED' AND NOT EXISTS (SELECT 1 FROM steelmatter.dispatches d WHERE d.tenant_id = i.tenant_id AND d.permit_id = i.permit_id)), 0)
-			+ COALESCE((SELECT sum(d.amount_minor) FROM steelmatter.dispatches d WHERE d.tenant_id = m.tenant_id AND d.mandate_id = m.mandate_id
+			+ COALESCE((SELECT sum(COALESCE(d.committed_minor, d.amount_minor)) FROM steelmatter.dispatches d WHERE d.tenant_id = m.tenant_id AND d.mandate_id = m.mandate_id
 				AND d.status = 'COMMITTED'), 0),
 			COALESCE((SELECT sum(d.amount_minor) FROM steelmatter.dispatches d WHERE d.tenant_id = m.tenant_id AND d.mandate_id = m.mandate_id
 				AND d.status IN ('PENDING', 'UNRESOLVED', 'HELD', 'MISMATCH')), 0)
@@ -977,6 +1023,13 @@ func (e *Engine) bucketProblems(ctx context.Context) ([]string, error) {
 		if err := rows.Scan(&tenant, &mandate, &lim, &av, &res, &com, &unr, &wantRes, &wantCom, &wantUnr); err != nil {
 			return nil, err
 		}
+		if bucketExtras != nil {
+			extraRes, extraCom, err := bucketExtras(ctx, e, tenant, mandate)
+			if err != nil {
+				return nil, unavailable(err)
+			}
+			wantRes, wantCom = wantRes+extraRes, wantCom+extraCom
+		}
 		wantAv := lim - wantRes - wantCom - wantUnr
 		if wantAv < 0 || av != wantAv || res != wantRes || com != wantCom || unr != wantUnr {
 			out = append(out, fmt.Sprintf("%s/%s: stored available %d reserved %d committed %d unresolved %d; rebuilt %d %d %d %d",
@@ -985,6 +1038,11 @@ func (e *Engine) bucketProblems(ctx context.Context) ([]string, error) {
 	}
 	return out, classify(rows.Err())
 }
+
+// bucketExtras returns the reserved and committed amounts of a mandate that
+// are held by records other than permits and dispatches. A build without
+// such records leaves it nil.
+var bucketExtras func(ctx context.Context, e *Engine, tenant, mandateID string) (reserved, committed int64, err error)
 
 // problemText is the operator-facing text of a reconciliation problem: the
 // fault's own message when there is one (R1-OBS-01), never a bare
@@ -1070,13 +1128,15 @@ func (e *Engine) rebuildFromIntent(ctx context.Context, tx pgx.Tx, ir anchor.Int
 	case m.Revision == pm.MandateRevision && m.Digest != pm.MandateDigest:
 		return refuse("MANDATE_DIFFERS", "mandate %s revision %d does not carry the permit's mandate digest", ir.MandateID, m.Revision)
 	}
-	canonical, digest, cerr := contract.CanonicalDigest(contract.KindAction, []byte(ir.ActionCanonical))
-	if cerr != nil || digest != ir.ActionDigest || string(canonical) != ir.ActionCanonical {
+	// The anchored action reproduces its digest in its own kind's domain
+	// (Module 1 §5E); a restart intent never rebuilds as a purchase.
+	act, digest, verr := validateMaterial([]byte(ir.ActionCanonical))
+	if verr != nil || digest != ir.ActionDigest || string(act.Canonical) != ir.ActionCanonical {
 		return refuse("ACTION_DIFFERS", "the anchored action does not reproduce digest %s", ir.ActionDigest)
 	}
-	var act contract.Action
-	if err := json.Unmarshal(canonical, &act); err != nil {
-		return refuse("ACTION_DIFFERS", "the anchored action does not parse: %v", err)
+	canonical := act.Canonical
+	if ir.Kind != "" && ir.Kind != act.Kind {
+		return refuse("ACTION_DIFFERS", "the anchored action is a %s, the intent says %s", act.Kind, ir.Kind)
 	}
 	if act.TenantID != ir.Tenant || act.InstructionID != ir.InstructionID || act.ActionRevision != ir.ActionRevision ||
 		act.AmountMinor != ir.AmountMinor || act.ActorID != pm.ActorID || act.Audience != pm.Audience {
@@ -1094,6 +1154,9 @@ func (e *Engine) rebuildFromIntent(ctx context.Context, tx pgx.Tx, ir anchor.Int
 		if ir.SourceSystem == "" || ir.SourceRecordID == "" || ir.IssuerPrincipal == "" || ir.CreationDigest == "" {
 			return refuse("INSTRUCTION_MISSING", "instruction %s is not in the engine database and the anchor's intent predates the source fields needed to rebuild it",
 				ir.InstructionID)
+		}
+		if ir.Resources == nil {
+			return refuse("RESOURCE_SCOPE_UNPROVEN", "the instruction is missing and this historical intent does not identify the original grant or pools")
 		}
 		var other string
 		err := tx.QueryRow(ctx, `SELECT instruction_id FROM steelmatter.instructions WHERE tenant_id = $1 AND source_system = $2 AND source_record_id = $3
@@ -1116,10 +1179,10 @@ func (e *Engine) rebuildFromIntent(ctx context.Context, tx pgx.Tx, ir anchor.Int
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO steelmatter.instructions (tenant_id, instruction_id, source_system, source_record_id,
-			mandate_id, actor_id, issuer_principal, creation_request_digest, current_revision, created_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())`,
+			mandate_id, actor_id, issuer_principal, creation_request_digest, current_revision, grant_id, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), clock_timestamp())`,
 			ir.Tenant, ir.InstructionID, ir.SourceSystem, ir.SourceRecordID, ir.MandateID, pm.ActorID, ir.IssuerPrincipal, ir.CreationDigest,
-			ir.ActionRevision); err != nil {
+			ir.ActionRevision, ir.Resources.GrantID); err != nil {
 			return err
 		}
 	case err != nil:
@@ -1162,7 +1225,7 @@ func (e *Engine) rebuildFromIntent(ctx context.Context, tx pgx.Tx, ir anchor.Int
 		if _, err := tx.Exec(ctx, `INSERT INTO steelmatter.action_revisions (tenant_id, instruction_id, action_revision, status, action_canonical,
 			action_digest, supplier_id, supplier_revision, delivery_id, audience, amount_minor, created_at)
 			VALUES ($1, $2, $3, 'CURRENT', $4, $5, $6, $7, $8, $9, $10, clock_timestamp())`,
-			ir.Tenant, ir.InstructionID, ir.ActionRevision, canonical, digest, act.SupplierID, act.SupplierRevision, act.DeliveryID, act.Audience,
+			ir.Tenant, ir.InstructionID, ir.ActionRevision, canonical, digest, act.Counterparty, act.CounterpartyRevision, act.Location, act.Audience,
 			act.AmountMinor); err != nil {
 			return err
 		}
@@ -1204,9 +1267,11 @@ func (e *Engine) rebuildFromIntent(ctx context.Context, tx pgx.Tx, ir anchor.Int
 		}
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE steelmatter.mandates SET available_minor = available_minor - $3, reserved_minor = reserved_minor + $3
-		WHERE tenant_id = $1 AND mandate_id = $2`, ir.Tenant, ir.MandateID, ir.AmountMinor)
-	return err
+	if _, err := tx.Exec(ctx, `UPDATE steelmatter.mandates SET available_minor = available_minor - $3, reserved_minor = reserved_minor + $3
+		WHERE tenant_id = $1 AND mandate_id = $2`, ir.Tenant, ir.MandateID, ir.AmountMinor); err != nil {
+		return err
+	}
+	return nil
 }
 
 // instructionSource is the instruction's trusted source key, issuer and
@@ -1301,6 +1366,9 @@ func (e *Engine) releaseUnspent(ctx context.Context, tx pgx.Tx, ir anchor.Intent
 		}
 		if _, err := tx.Exec(ctx, `UPDATE steelmatter.mandates SET reserved_minor = reserved_minor - $3, available_minor = available_minor + $3
 			WHERE tenant_id = $1 AND mandate_id = $2`, ir.Tenant, h.mandate, h.amount); err != nil {
+			return "", err
+		}
+		if err := releasePoolHoldsForPermits(ctx, tx, ir.Tenant, []string{h.permit}, "issuance released: RECOVERED_UNUSED", "recovery"); err != nil {
 			return "", err
 		}
 	}

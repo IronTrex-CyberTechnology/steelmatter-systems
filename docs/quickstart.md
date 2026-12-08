@@ -2,6 +2,8 @@
 
 Run the synthetic R0 procurement reference first, then evaluate the R1 Odoo sandbox separately. Neither walkthrough needs a production service, production credential or model API.
 
+To connect a service of your own instead of the purchasing reference, follow the [service-restart quickstart](service-restart-quickstart.md): `scripts/restart-quickstart` needs the same PostgreSQL, Go and Node, and no Odoo.
+
 ## Requirements
 - Go 1.27.4 and PostgreSQL 17.10 (pinned in `versions.env`).
 - Node 26.11.0 for offline evidence verification and the TypeScript packages.

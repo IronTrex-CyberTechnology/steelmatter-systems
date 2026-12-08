@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# go test -exec passes the compiled package test binary followed by its arguments.
+set -euo pipefail
+
+if [[ ${1##*/} != restartd.test ]]; then
+  exec "$@"
+fi
+
+binary="$1"
+shift
+source "$(dirname "$0")/../versions.env"
+
+# Only restartd needs to switch Unix users. Stream its binary into the pinned
+# CI image. It gets a writable /tmp, loopback, and no host mounts or credentials.
+exec docker run --rm --interactive --network none --read-only --user 0:0 \
+  --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
+  --cap-add DAC_OVERRIDE --cap-add KILL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777 --entrypoint /bin/sh \
+  "$POSTGRES_IMAGE" -ec '
+    cat > /tmp/restartd.test
+    chmod 0555 /tmp/restartd.test
+    exec /tmp/restartd.test "$@"
+  ' sh "$@" < "$binary"

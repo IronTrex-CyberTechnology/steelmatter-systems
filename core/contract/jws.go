@@ -20,6 +20,7 @@ var jwsTypes = map[Kind]string{
 	KindPermit:      "SM-PERMIT+JWS",
 	KindExecution:   "SM-EXECUTION+JWS",
 	KindObservation: "SM-OBSERVATION+JWS",
+	KindControl:     "SM-CONTROL+JWS",
 }
 
 // TypeOf returns the JWS typ for a signed kind.

@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"time"
 
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector"
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector/odoo"
+	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/connector/restart"
 )
 
 // connectorFromEnv chooses the R1 destination connector for serve:
@@ -75,10 +77,66 @@ func connectorFromEnv(getenv func(string) string, observeOnly bool) (connector.C
 			return nil, "", fmt.Errorf("odoo connector: %w", err)
 		}
 		return c, "odoo", nil
+	case "restart":
+		// The service.restart route against an orchestrator that speaks the
+		// destinations/restart contract.
+		cfg := restart.Config{URL: getenv("STEELMATTER_RESTART_URL"), ObserverToken: getenv("STEELMATTER_RESTART_OBSERVER_TOKEN"),
+			ExecutorToken: getenv("STEELMATTER_RESTART_EXECUTOR_TOKEN"), ReadOnly: observeOnly, Timeout: 30 * time.Second, Instance: "restart"}
+		if observeOnly && cfg.ExecutorToken != "" {
+			return nil, "", fmt.Errorf("STEELMATTER_RESTART_EXECUTOR_TOKEN must not be set with STEELMATTER_OBSERVE_ONLY=true: observe-only never writes to the orchestrator")
+		}
+		c, err := restart.New(cfg)
+		if err != nil {
+			return nil, "", fmt.Errorf("restart connector: %w", err)
+		}
+		return c, "restart", nil
 	default:
-		return nil, "", fmt.Errorf("STEELMATTER_CONNECTOR must be none or odoo, not %q", kind)
+		// Further routes register themselves (connectorRoutes); a build
+		// without one refuses its name.
+		if route, ok := connectorRoutes[kind]; ok {
+			c, err := route.build(getenv, observeOnly)
+			if err != nil {
+				return nil, "", err
+			}
+			return c, kind, nil
+		}
+		return nil, "", fmt.Errorf("STEELMATTER_CONNECTOR must be one of none, odoo, restart%s, not %q", registeredRoutes(), kind)
 	}
 }
+
+// connectorRoute is a destination route beyond the Odoo reference: how to
+// build its connector from the environment and the action kinds the engine
+// enables with it.
+type connectorRoute struct {
+	kinds []string
+	build func(getenv func(string) string, observeOnly bool) (connector.Connector, error)
+}
+
+// kindsFor names the action kinds the engine enables with a connector.
+// Empty means the default (purchasing).
+func kindsFor(connKind string) []string {
+	if connKind == "restart" {
+		return []string{"service.restart"}
+	}
+	return connectorRoutes[connKind].kinds
+}
+
+func registeredRoutes() string {
+	names := make([]string, 0, len(connectorRoutes))
+	for name := range connectorRoutes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := ""
+	for _, name := range names {
+		out += ", " + name
+	}
+	return out
+}
+
+// connectorRoutes holds the routes this build includes, by
+// STEELMATTER_CONNECTOR value. Each registers itself from its own file.
+var connectorRoutes = map[string]connectorRoute{}
 
 func orDefault(v, d string) string {
 	if v == "" {

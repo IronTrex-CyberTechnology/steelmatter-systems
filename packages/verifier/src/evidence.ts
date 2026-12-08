@@ -4,7 +4,7 @@
 // deliberately no single "valid" or "safe" verdict (document 03).
 import { ContractError, type Code } from './errors.ts';
 import { verify, type SignedKind } from './jws.ts';
-import { validate, parseTimestamp } from './payloads.ts';
+import { validate, parseTimestamp, actionKindOf, profileOfAction } from './payloads.ts';
 import { canonicalBytes, digest } from './canonical.ts';
 import type { TrustStore } from './trust.ts';
 import type { JsonValue } from './strict-json.ts';
@@ -37,9 +37,12 @@ export interface LinkCheck {
 /**
  * Report format version. '2' (ADR-003) adds `chronology` and the five `time:*`
  * checks, which also appear in `linkage` so consumers of version '1' that gate
- * on linkage still fail closed. Nothing was removed or renamed.
+ * on linkage still fail closed. '3' (Module 1 §5F) adds the `control` record
+ * and the `controls` dimension with its `control:*` checks, which also appear
+ * in `linkage` only when a control record is present, so bundles without one
+ * verify exactly as before. Nothing was removed or renamed.
  */
-export const REPORT_VERSION = '2';
+export const REPORT_VERSION = '3';
 
 export interface EvidenceReport {
   report_version: typeof REPORT_VERSION;
@@ -63,16 +66,30 @@ export interface EvidenceReport {
     status: 'MATCH' | 'MISMATCH' | 'INSUFFICIENT_EVIDENCE' | 'NOT_OBSERVED' | 'UNVERIFIED';
     observed_matches_action: boolean | null;
   };
+  /**
+   * The controls the operation was admitted under (Module 1 §5F), as the
+   * signed control record states them and as recomputed against the other
+   * records: BOUND when the control record verifies and every `control:*`
+   * check holds, BROKEN on any mismatch, ABSENT when no control record is in
+   * the bundle, UNVERIFIED when one is present but does not verify.
+   */
+  controls: {
+    status: 'BOUND' | 'BROKEN' | 'ABSENT' | 'UNVERIFIED';
+    policy: { decision_id: string; policy_version: string; outcome: string; assessment_id: string | null; approval_id: string | null } | null;
+    grant_chain: string[] | null;
+    pools: { pool_id: string; kind: string; quantity: number; state: string }[] | null;
+    checks: LinkCheck[];
+  };
   service_claims: { evidence: unknown; incomplete: unknown; note: string };
 }
 
-const KINDS: SignedKind[] = ['mandate', 'permit', 'execution', 'observation'];
+const KINDS: SignedKind[] = ['mandate', 'permit', 'execution', 'observation', 'control'];
 const UNSUPPORTED_CODES = new Set<Code>(['JWS_ALG_UNSUPPORTED', 'JWS_HEADER_UNSUPPORTED', 'JWS_TYPE_MISMATCH', 'UNSUPPORTED_VERSION', 'UNSUPPORTED_PROFILE']);
 const JWS_STRUCTURE = new Set<Code>(['JWS_MALFORMED', 'JWS_ALG_UNSUPPORTED', 'JWS_HEADER_UNSUPPORTED', 'JWS_TYPE_MISMATCH']);
 
 type Payload = Record<string, any>;
 
-const RECORD_TIME: Record<SignedKind, string> = { mandate: 'issued_at', permit: 'issued_at', execution: 'committed_at', observation: 'observed_at' };
+const RECORD_TIME: Record<SignedKind, string> = { mandate: 'issued_at', permit: 'issued_at', execution: 'committed_at', observation: 'observed_at', control: 'recorded_at' };
 
 async function checkRecord(kind: SignedKind, jws: unknown, trust: TrustStore, now: number): Promise<{ report: RecordReport; payload?: Payload }> {
   if (typeof jws !== 'string' || jws === '') {
@@ -140,22 +157,35 @@ export async function verifyBundle(bundle: JsonValue, trust: TrustStore, now: nu
     linkage: { status: 'COMPLETE', checks: [] },
     chronology: { status: 'CONSISTENT', checks: [] },
     observation: { status: 'NOT_OBSERVED', observed_matches_action: null },
+    controls: { status: 'ABSENT', policy: null, grant_chain: null, pools: null, checks: [] },
     service_claims: { evidence: b.evidence ?? null, incomplete: b.incomplete ?? null, note: 'Reported by the service; not used for any result above.' },
   };
   let action: Payload | undefined;
   let actionDigest: string | undefined;
   if (b.action !== undefined) {
+    // The action's kind selects its schema and digest domain (Module 1 §5E):
+    // a service.restart action is validated and digested in its own domain,
+    // so a purchase digest never equals a restart digest.
+    const actionKind = actionKindOf(b.action);
     try {
       const bytes = canonicalBytes(b.action);
-      action = validate('action', bytes) as Payload;
-      actionDigest = digest('action', bytes);
+      action = validate(actionKind, bytes) as Payload;
+      actionDigest = digest(actionKind, bytes);
       report.action = { payload: 'VALID', digest: actionDigest };
     } catch (e) {
       report.action = { payload: 'INVALID', code: e instanceof ContractError ? e.code : undefined };
     }
   }
 
-  const { mandate, permit, execution, observation } = payloads;
+  const { mandate, permit, execution, observation, control } = payloads;
+  // Scope fields by kind: a purchase names a supplier and a delivery point
+  // and holds an amount; a restart names a service and a region and holds
+  // nothing (amount_minor 0 on its permit). A profile whose held amount is in
+  // another field (ai.allowance: max_exposure_minor) names that field.
+  const profile = profileOfAction(action);
+  const counterparty = profile ? action?.[profile.counterparty] : (action?.supplier_id ?? action?.service);
+  const location = profile ? action?.[profile.location] : (action?.delivery_id ?? action?.region);
+  const actionAmount = action === undefined ? undefined : ((profile?.amount ? action[profile.amount] : action.amount_minor) ?? 0);
   const checks = report.linkage.checks;
   const check = (name: string, parts: unknown[], equal: () => boolean, detail?: string) => {
     if (parts.some((p) => p === undefined || p === null)) checks.push({ name, status: 'MISSING' });
@@ -184,9 +214,10 @@ export async function verifyBundle(bundle: JsonValue, trust: TrustStore, now: nu
     permit!.actor_id === action!.actor_id && permit!.audience === action!.audience && mandate!.audience === action!.audience &&
     mandate!.actor_ids.includes(action!.actor_id));
   check('within_mandate_scope', [mandate, action], () =>
-    mandate!.supplier_ids.includes(action!.supplier_id) && mandate!.delivery_ids.includes(action!.delivery_id) && action!.amount_minor <= mandate!.limit_minor);
+    mandate!.operation === (action!.kind ?? action!.operation) &&
+    mandate!.supplier_ids.includes(counterparty) && mandate!.delivery_ids.includes(location) && actionAmount! <= mandate!.limit_minor);
   check('action_revision', [action, permit], () => permit!.action_revision === action!.action_revision);
-  check('amount_minor', [action, permit, execution], same(action?.amount_minor, permit?.amount_minor, execution?.amount_minor));
+  check('amount_minor', [action, permit, execution], same(actionAmount, permit?.amount_minor, execution?.amount_minor));
   check('target_order_id', [execution, observation], () => execution!.target_order_id === observation!.target_order_id);
   check('obligation_id', [execution], () => typeof execution!.obligation_id === 'string' && (b.links?.obligation_id === undefined || b.links.obligation_id === execution!.obligation_id));
   // Cross-record timestamps (ADR-003): whole UTC seconds from one clock,
@@ -210,10 +241,37 @@ export async function verifyBundle(bundle: JsonValue, trust: TrustStore, now: nu
     check('destination_binding', [execution, observation, permit], () => observation!.schema_version === '2' &&
       observation!.expected_company_ref === execution!.company_ref && observation!.expected_permit_digest === permitDigest);
   }
+  // Module 1 §5F: the control record binds the policy decision, assessment,
+  // approval, grant lineage and pool allocations to the exact action, the
+  // permit and the established outcome. Its checks are added only when a
+  // control record is present, so bundles without one verify as before.
+  const controlDigest = records.control.digest;
+  const controlChecks: LinkCheck[] = [];
+  if (control) {
+    const before = checks.length;
+    check('control:action_digest', [actionDigest, control], () => control!.action_digest === actionDigest, 'control record binds a different action');
+    check('control:permit_digest', [permitDigest, control], () => control!.permit_digest === permitDigest, 'control record binds a different permit');
+    check('control:execution_digest', [executionDigest, control], () => control!.execution_digest === executionDigest, 'control record binds a different execution');
+    check('control:operation_id', [report.operation_id, control], () => control!.operation_id === report.operation_id);
+    check('control:instruction_id', [action, control], () => control!.instruction_id === action!.instruction_id && control!.action_revision === action!.action_revision);
+    check('control:tenant_id', [action, control], () => control!.tenant_id === action!.tenant_id);
+    check('control:outcome', [execution, control], () => control!.outcome.target_order_id === execution!.target_order_id &&
+      control!.outcome.committed_at === execution!.committed_at && control!.outcome.amount_minor === execution!.amount_minor,
+      'control record states a different outcome than the execution record');
+    check('control:assessment_binding', [control], () => control!.policy === undefined || control!.policy.assessment_id === undefined ||
+      typeof control!.policy.assessment_digest === 'string', 'assessment named without its content digest');
+    check('control:grant_lineage', [control], () => control!.grant === undefined ||
+      (control!.grant.grant_ids.length === control!.grant.revisions.length && control!.grant.grant_ids.length > 0), 'grant lineage is malformed');
+    check('control:recorded_after_execution', [execution, control], () => le(execution!.committed_at, control!.recorded_at),
+      'control record recorded before the execution it binds');
+    controlChecks.push(...checks.slice(before).map((c) => ({ ...c })));
+  }
+
   // The service's link claims must agree with what was recomputed.
   const claims = b.links ?? {};
   const claimMismatch = [
     ['action_digest', actionDigest], ['mandate_digest', mandateDigest], ['permit_digest', permitDigest], ['execution_digest', executionDigest],
+    ['control_digest', controlDigest],
   ].filter(([k, v]) => claims[k as string] !== undefined && v !== undefined && claims[k as string] !== v).map(([k]) => k);
   checks.push(claimMismatch.length === 0 ? { name: 'service_link_claims', status: 'OK' } : { name: 'service_link_claims', status: 'MISMATCH', detail: claimMismatch.join(',') });
 
@@ -233,6 +291,19 @@ export async function verifyBundle(bundle: JsonValue, trust: TrustStore, now: nu
     const i = parseTimestamp(mandate.issued_at)!;
     const x = parseTimestamp(mandate.expires_at)!;
     report.usability.mandate = now < i ? 'NOT_YET_VALID' : now >= x ? 'EXPIRED' : 'WITHIN_WINDOW';
+  }
+  if (control) {
+    const pol = control.policy;
+    report.controls = {
+      status: controlChecks.some((c) => c.status === 'MISMATCH') ? 'BROKEN' : 'BOUND',
+      policy: pol ? { decision_id: pol.decision_id, policy_version: pol.policy_version, outcome: pol.outcome,
+        assessment_id: pol.assessment_id ?? null, approval_id: pol.approval_id ?? null } : null,
+      grant_chain: control.grant ? [...control.grant.grant_ids] : null,
+      pools: control.pools.map((p: any) => ({ pool_id: p.pool_id, kind: p.kind, quantity: p.quantity, state: p.state })),
+      checks: controlChecks,
+    };
+  } else if (records.control.integrity !== 'MISSING') {
+    report.controls.status = 'UNVERIFIED';
   }
   if (observation) {
     report.observation.status = observation.status;

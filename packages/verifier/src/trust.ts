@@ -21,8 +21,8 @@ export interface TrustStore {
   publicKey(kid: string): Promise<CryptoKey>;
 }
 
-/** The only valid key purposes: the four signed JWS types (I02 §5; CLR-03). */
-export const KNOWN_PURPOSES: readonly string[] = ['SM-MANDATE+JWS', 'SM-PERMIT+JWS', 'SM-EXECUTION+JWS', 'SM-OBSERVATION+JWS'];
+/** The only valid key purposes: the signed JWS types (I02 §5; CLR-03). SM-FLIGHT+JWS signs the flight record, which a build verifies only when it ships src/flight.ts. */
+export const KNOWN_PURPOSES: readonly string[] = ['SM-MANDATE+JWS', 'SM-PERMIT+JWS', 'SM-EXECUTION+JWS', 'SM-OBSERVATION+JWS', 'SM-CONTROL+JWS', 'SM-FLIGHT+JWS'];
 
 const STORE_FIELDS = ['keys', 'trust_store_version'];
 const KEY_FIELDS = ['alg', 'created_at', 'jwk', 'kid', 'name', 'purposes', 'synthetic'];

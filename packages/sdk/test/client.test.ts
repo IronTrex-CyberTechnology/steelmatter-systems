@@ -270,3 +270,24 @@ test('formatINR uses Indian grouping on integer paise', () => {
   assert.equal(formatINR(1_000_000_000), 'INR 1,00,00,000');
   assert.throws(() => formatINR(1.5), RangeError);
 });
+
+test('qualification methods preserve ordering inputs and surface stale publication', async () => {
+  const { c, seen } = client([{ status: 200, body: { head_published: false } }, { status: 201, body: { generation: 5 } },
+    { status: 200, body: { accepted: false } }, { status: 201, body: { kind: 'KEY' } },
+    { status: 409, body: errorBody('REVISION_STALE') }]);
+  const publication = { envelope_jws: 'signed-envelope', expected_generation: 4 };
+  await c.qualification.getQualificationEnvelope();
+  await c.qualification.publishQualificationEnvelope(publication);
+  const observation = { generation: 5, sequence: 1 };
+  const receipt = await c.qualification.recordQualificationObservation(observation);
+  assert.equal(receipt.data.accepted, false);
+  const revocation = { kind: 'KEY' as const, value: 'test-key', reason: 'rotation' };
+  await c.qualification.revokeQualification(revocation);
+  await assert.rejects(c.qualification.publishQualificationEnvelope(publication), SteelmatterApiError);
+  assert.deepEqual(seen.map(item => [item.method, new URL(item.url).pathname]), [
+    ['GET', '/v1/qualification-envelope'], ['POST', '/v1/qualification-envelope/publications'],
+    ['POST', '/v1/qualification-envelope/observations'], ['POST', '/v1/qualification-envelope/revocations'],
+    ['POST', '/v1/qualification-envelope/publications'],
+  ]);
+  assert.deepEqual(seen.slice(1).map(item => JSON.parse(item.body!)), [publication, observation, revocation, publication]);
+});

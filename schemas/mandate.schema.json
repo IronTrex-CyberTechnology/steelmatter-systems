@@ -57,7 +57,8 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
     },
     "operation": {
-      "const": "purchase_order.issue"
+      "type": "string",
+      "enum": ["purchase_order.issue", "service.restart", "software.deploy", "code.merge", "file.deliver", "ai.allowance", "billing.credit", "credential.rotate"]
     },
     "supplier_ids": {
       "type": "array",

@@ -12,6 +12,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 )
 
@@ -59,6 +60,11 @@ const (
 	ReasonDestinationUnavailable = "DESTINATION_UNAVAILABLE"
 	ReasonSupplierChanged        = "SUPPLIER_CHANGED"
 	ReasonDeliveryChanged        = "DELIVERY_CHANGED" // D1 v1.4: the delivery address changed after authorisation
+	// ReasonPreconditionFailed: a kind-specific precondition the action
+	// states does not hold at the destination now (for example the other
+	// regions of a service are not serving before a restart). Advisory at
+	// readiness; refused as out of scope at create.
+	ReasonPreconditionFailed = "PRECONDITION_FAILED"
 )
 
 // Tombstones reports whether o is a structured module refusal that blocks
@@ -131,6 +137,13 @@ type Action struct {
 	// partner), read when the action is authorised and compared inside the
 	// create like SupplierRevision.
 	DeliveryRevision *int64 `json:"delivery_revision,omitempty"`
+
+	// Module 1 §5E: an action of another registered kind is sent as its
+	// kind and canonical material (the kind's own closed payload) with the
+	// generic fields above carrying its counterparty and location. Both are
+	// absent for a purchase, so purchase requests are unchanged.
+	Kind     string          `json:"kind,omitempty"`
+	Material json.RawMessage `json:"material,omitempty"`
 }
 
 // Order is what the destination holds for an op_ref.
@@ -150,6 +163,12 @@ type Order struct {
 	AmountUntaxedMinor int64 `json:"amount_untaxed_minor"`
 	TaxMinor           int64 `json:"tax_minor"`
 	DeliveryRevision   int64 `json:"delivery_revision"`
+
+	// Module 1 §5E: for another kind, the destination's record of the
+	// action's effect (the kind's observed payload, judged by the kind's
+	// comparator). Both absent for a purchase order.
+	Kind   string          `json:"kind,omitempty"`
+	Record json.RawMessage `json:"record,omitempty"`
 }
 
 // StateConfirmed is the destination order state that counts as success.
@@ -180,6 +199,12 @@ type Result struct {
 	// attempted for op_ref before the block. The earlier outcome is then not
 	// established, so blocking future attempts cannot release the amount.
 	PriorCreate *bool `json:"prior_create"`
+	// Duplicates are further destination rows carrying the same op_ref
+	// (M1-T15). A destination with more than one row for an op_ref can
+	// never be success: the engine preserves every row and classifies the
+	// operation MISMATCH; it never selects one of them.
+	Duplicates []Order `json:"duplicates,omitempty"`
+
 	// CreateDone: the destination's best-effort CREATE_DONE record shows the
 	// create committed. Destination then carries the order facts from that
 	// record, so the earlier outcome is established even if a restore erased
@@ -245,6 +270,17 @@ type DeliverySource interface {
 	DeliveryRevision(ctx context.Context, deliveryRef string) (int64, error)
 }
 
+// BaseSource is implemented by destinations whose actions are conditional on
+// what is running now (a deployment over a base rollout). The engine reads
+// it through the observer identity when an action is built, so the review
+// shows the actual base and the action binds it. It returns material fields
+// by name: the fields the kind's profile marks as resolved, and the current
+// value of any precondition field the issuer may also state. An error
+// containing ReasonMappingMissing means the destination has no such target.
+type BaseSource interface {
+	Base(ctx context.Context, kind, counterpartyRef, locationRef string) (map[string]any, error)
+}
+
 // ListPage is one page of the destination journal, in commit (seq) order.
 type ListPage struct {
 	Rows           []ListRow `json:"rows"`
@@ -280,6 +316,41 @@ type Connector interface {
 	// commit order, using the read-only observer identity (restore check and
 	// reconciliation).
 	List(ctx context.Context, checkpointSeq int64, limit int) (ListPage, error)
+}
+
+// Fingerprint is a destination's qualification fingerprint (M1-T22): the
+// add-on versions, the privileges each connector identity holds and the
+// writer topology the coverage claim was recorded against. A change in any
+// of them withdraws the claim until the affected qualification is rerun.
+type Fingerprint struct {
+	Destination string            `json:"destination"`
+	AddOns      map[string]string `json:"add_ons"`    // add-on or module name -> version
+	Privileges  []string          `json:"privileges"` // sorted "identity:privilege" entries
+	Topology    string            `json:"topology"`   // writer topology, as the destination reports it
+}
+
+// Fingerprinter is implemented by connectors that can report the
+// destination's qualification fingerprint.
+type Fingerprinter interface {
+	Fingerprint(ctx context.Context) (Fingerprint, error)
+}
+
+// ConditionalWriter is implemented by connectors whose create for an
+// action kind is conditional at the provider: the destination compares the
+// revisions the action binds (supplier and delivery revision for a
+// purchase) under its own lock inside the create and refuses on any
+// difference (compare-and-set). A just-completed read by the engine cannot
+// stop a later external change; only this native precondition can.
+//
+// A connector that does not implement it, or answers false for a kind,
+// provides read-then-write only: the engine's last read narrows the window
+// but does not close it. A route whose drift policy requires atomic
+// revision binding is refused on such a connector (core/engine/drift.go).
+type ConditionalWriter interface {
+	// ConditionalRevisionWrite reports whether Execute for kind is refused
+	// by the destination when a bound revision differs at write time. The
+	// purchase kind is "" or actionkind.PurchaseOrderIssue.
+	ConditionalRevisionWrite(kind string) bool
 }
 
 // Proof is what the destination's restore-proof record (the anchor's

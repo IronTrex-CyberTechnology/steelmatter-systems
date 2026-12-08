@@ -34,6 +34,16 @@ func Provision(ctx context.Context, adminURL, name string) (*Database, error) {
 // ProvisionUpTo is Provision with migrations applied only up to version upTo
 // (0 = all); used to test upgrades of existing databases.
 func ProvisionUpTo(ctx context.Context, adminURL, name string, upTo int) (*Database, error) {
+	return ProvisionWith(ctx, adminURL, name, func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := MigrateUpTo(ctx, conn, upTo)
+		return err
+	})
+}
+
+// ProvisionWith is Provision with the schema created by migrate instead of
+// this build's migrator: an upgrade rehearsal uses it to reproduce the
+// database an earlier line of releases left behind.
+func ProvisionWith(ctx context.Context, adminURL, name string, migrate func(context.Context, *pgx.Conn) error) (*Database, error) {
 	if !dbNamePattern.MatchString(name) {
 		return nil, fmt.Errorf("database name %q must match %s", name, dbNamePattern)
 	}
@@ -97,7 +107,7 @@ func ProvisionUpTo(ctx context.Context, adminURL, name string, upTo int) (*Datab
 		return nil, fmt.Errorf("connect new database: %w", err)
 	}
 	defer target.Close(ctx)
-	if _, err := MigrateUpTo(ctx, target, upTo); err != nil {
+	if err := migrate(ctx, target); err != nil {
 		cleanup()
 		return nil, err
 	}

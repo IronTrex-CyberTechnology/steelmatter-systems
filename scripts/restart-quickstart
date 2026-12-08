@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Service-restart quickstart from a clean state (docs/service-restart-quickstart.md):
+# fresh synthetic keys, a fresh Steelmatter database and recovery anchor, a
+# disposable restart destination (smrestartd) that supervises your service,
+# the lost-reply proxy between the two, three scenarios, and the offline
+# audit of the signed evidence. Everything is dropped at the end.
+#
+#   STEELMATTER_ADMIN_URL=postgres://user@localhost:5432/postgres?sslmode=disable scripts/restart-quickstart
+#
+# Your own service: put an executable named after it in a directory outside
+# this repository and run
+#   SMRESTART_SERVICES_DIR=/path/to/dir RESTART_SERVICE=my-service scripts/restart-quickstart
+# The contract it must meet is in examples/service-restart/worker.
+# RESTART_KEEP=1 keeps the databases and logs for inspection.
+source "$(dirname "$0")/lib.sh"
+require_go
+[[ -n "${STEELMATTER_ADMIN_URL:-}" ]] || die "STEELMATTER_ADMIN_URL is not set (cluster admin with CREATEDB/CREATEROLE; see scripts/dev-postgres)"
+command -v curl >/dev/null || die "curl is required"
+command -v node >/dev/null || die "node is required (the example service and the offline audit)"
+[[ -d "$ROOT/packages/verifier/node_modules" ]] || die "run (cd packages/verifier && npm ci --ignore-scripts) first: the audit needs the verifier's dependencies"
+SERVICE="${RESTART_SERVICE:-hello-service}"
+# A second defined service, used as the wrong target: hello-service, or the
+# bundled other-service when hello-service is the one under test.
+OTHER="hello-service"
+[[ "$SERVICE" == "$OTHER" ]] && OTHER="other-service"
+if [[ -n "${SMRESTART_SERVICES_DIR:-}" ]]; then
+  SMRESTART_SERVICES_DIR="$(cd "$SMRESTART_SERVICES_DIR" && pwd)"
+fi
+found=""
+for dir in "${SMRESTART_SERVICES_DIR:-}" "$ROOT/examples/service-restart/services"; do
+  [[ -n "$dir" && -f "$dir/$SERVICE" && -x "$dir/$SERVICE" ]] && found="$dir/$SERVICE" && break
+done
+[[ -n "$found" ]] || die "no executable named $SERVICE in SMRESTART_SERVICES_DIR or examples/service-restart/services"
+started=$(date +%s)
+
+STAMP="$(date +%m%d%H%M%S)_$$"
+RUN="restart_$STAMP"
+DIR="$ROOT/.local/$RUN"
+mkdir -p "$DIR/bin" "$DIR/out" "$DIR/service-evidence"; chmod 700 "$ROOT/.local" "$DIR"
+log "run $RUN in .local/$RUN; service under test: $SERVICE ($found)"
+
+log "building binaries (release build: no failpoints)"
+for c in steelmatter smkeys smrestartd smlossproxy smrestartdemo; do go build -trimpath -o "$DIR/bin/$c" "./cmd/$c"; done
+
+log "generating synthetic signing keys"
+"$DIR/bin/smkeys" generate -dir "$DIR/keys" -name steelmatter-service -purpose SM-PERMIT+JWS -purpose SM-EXECUTION+JWS -purpose SM-CONTROL+JWS >/dev/null
+"$DIR/bin/smkeys" generate -dir "$DIR/keys" -name synthetic-owner -purpose SM-MANDATE+JWS >/dev/null
+"$DIR/bin/smkeys" generate -dir "$DIR/keys" -name steelmatter-observer -purpose SM-OBSERVATION+JWS >/dev/null
+
+DB="steelmatter_${RUN}"; ANCHOR="sm_anchor_${STAMP}"; DESTDB="sm_rd_${STAMP}"
+log "creating the Steelmatter database, the recovery anchor and the destination's own database"
+"$DIR/bin/steelmatter" db-init -name "$DB" -env-out "$DIR/db.env" >/dev/null
+"$DIR/bin/steelmatter" anchor-init -name "$ANCHOR" -env-out "$DIR/anchor.env" >/dev/null
+SMRESTARTD_ADMIN_URL="$STEELMATTER_ADMIN_URL" "$DIR/bin/smrestartd" db-init -name "$DESTDB" >"$DIR/restartd.env"
+# shellcheck source=/dev/null
+source "$DIR/db.env"; source "$DIR/anchor.env"; source "$DIR/restartd.env"
+
+token() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+EXEC_TOKEN="$(token)"; OBS_TOKEN="$(token)"; ADMIN_TOKEN="$(token)"
+port() { echo $((20000 + RANDOM % 20000)); }
+PORT="${RESTART_PORT:-$(port)}"; DEST_PORT="$(port)"; PROXY_PORT="$(port)"; CONTROL_PORT="$(port)"
+URL="http://127.0.0.1:$PORT"; DEST="http://127.0.0.1:$DEST_PORT"; CONTROL="http://127.0.0.1:$CONTROL_PORT"
+COMPANY="restart-quickstart"
+
+PIDS=()
+cleanup() {
+  for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+  for pid in "${PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done
+  if [[ "${RESTART_KEEP:-0}" == "1" ]]; then
+    log "kept databases $DB, $ANCHOR, $DESTDB and logs in .local/$RUN"
+  else
+    "$DIR/bin/steelmatter" db-drop -name "$DB" || warn "could not drop $DB"
+    "$DIR/bin/steelmatter" anchor-drop -name "$ANCHOR" >/dev/null || warn "could not drop $ANCHOR"
+    "$DIR/bin/smrestartdemo" drop-destination "$STEELMATTER_ADMIN_URL" "$DESTDB" || warn "could not drop $DESTDB"
+    rm -f "$DIR/db.env" "$DIR/anchor.env" "$DIR/restartd.env"
+  fi
+}
+trap cleanup EXIT
+
+wait_for() { # name url pid log
+  for _ in $(seq 1 150); do
+    curl -s -o /dev/null "$2" && return 0
+    kill -0 "$3" 2>/dev/null || { cat "$4"; die "$1 exited during startup"; }
+    sleep 0.1
+  done
+  cat "$4"; die "$1 not ready"
+}
+
+log "starting the restart destination (smrestartd) on $DEST; it starts your service through examples/service-restart/worker"
+SMRESTARTD_DATABASE_URL="$SMRESTARTD_DATABASE_URL" SMRESTARTD_ANCHOR_DEST_URL="$STEELMATTER_ANCHOR_DEST_URL" SMRESTARTD_DESTINATION="$COMPANY" \
+SMRESTARTD_EXECUTOR_TOKEN="$EXEC_TOKEN" SMRESTARTD_OBSERVER_TOKEN="$OBS_TOKEN" SMRESTARTD_ADMIN_TOKEN="$ADMIN_TOKEN" \
+SMRESTARTD_SHARED_WORKER_USER=local-demo-only \
+SMRESTARTD_HTTP_ADDR="127.0.0.1:$DEST_PORT" SMRESTARTD_WORKER_BIN="$ROOT/examples/service-restart/worker" \
+SMRESTART_SERVICES_DIR="${SMRESTART_SERVICES_DIR:-}" SMRESTART_EVIDENCE_DIR="$DIR/service-evidence" \
+  "$DIR/bin/smrestartd" serve >"$DIR/restartd.log" 2>&1 &
+PIDS+=($!); wait_for smrestartd "$DEST/healthz" "$!" "$DIR/restartd.log"
+
+log "starting the lost-reply proxy between Steelmatter and the destination"
+"$DIR/bin/smlossproxy" -target "$DEST" -listen "127.0.0.1:$PROXY_PORT" -control "127.0.0.1:$CONTROL_PORT" >"$DIR/proxy.log" 2>&1 &
+PIDS+=($!); wait_for smlossproxy "$CONTROL/faults" "$!" "$DIR/proxy.log"
+
+log "starting Steelmatter on $URL with the restart route"
+STEELMATTER_DATABASE_URL="$STEELMATTER_DATABASE_URL" STEELMATTER_OBSERVER_URL="$STEELMATTER_OBSERVER_URL" STEELMATTER_ANCHOR_URL="$STEELMATTER_ANCHOR_URL" \
+STEELMATTER_KEYS_DIR="$DIR/keys" STEELMATTER_HTTP_ADDR="127.0.0.1:$PORT" STEELMATTER_WORKER_INTERVAL_MS=200 \
+STEELMATTER_TENANT=synthetic-org STEELMATTER_COMPANY_REF="$COMPANY" STEELMATTER_CONNECTOR=restart \
+STEELMATTER_RESTART_URL="http://127.0.0.1:$PROXY_PORT" STEELMATTER_RESTART_EXECUTOR_TOKEN="$EXEC_TOKEN" STEELMATTER_RESTART_OBSERVER_TOKEN="$OBS_TOKEN" \
+  "$DIR/bin/steelmatter" serve >"$DIR/service.log" 2>&1 &
+PIDS+=($!); wait_for steelmatter "$URL/v1/ready" "$!" "$DIR/service.log"
+curl -sf -o /dev/null "$URL/v1/ready" || { cat "$DIR/service.log"; die "steelmatter not ready"; }
+
+status=0
+"$DIR/bin/smrestartdemo" run -server "$URL" -admin-url "$STEELMATTER_DB_ADMIN_URL" -restartd "$DEST" -restartd-admin-token "$ADMIN_TOKEN" \
+  -proxy-control "$CONTROL" -service "$SERVICE" -other-service "$OTHER" -evidence-dir "$DIR/service-evidence" -out "$DIR/out" -json "$OUT/restart-quickstart.json" || status=$?
+
+audit() { # label bundle expected-exit
+  local code=0
+  node "$ROOT/packages/verifier/src/cli.ts" audit --trust "$DIR/keys/trust-store.json" --bundle "$2" --format json >"$DIR/out/$1-audit.json" 2>"$DIR/out/$1-audit.err" || code=$?
+  local verdict; verdict="$(tr -d '\n' <"$DIR/out/$1-audit.err")"
+  echo "  audit $1: exit $code (expected $3)${verdict:+: $verdict}"
+  [[ "$code" == "$3" ]] || status=1
+}
+echo
+log "auditing the signed evidence offline (steelmatter-verify audit)"
+[[ -f "$DIR/out/lost-reply-evidence.json" ]] && audit lost-reply "$DIR/out/lost-reply-evidence.json" 0
+[[ -f "$DIR/out/on-hold-evidence.json" ]] && audit on-hold "$DIR/out/on-hold-evidence.json" 1
+
+echo
+log "the services' own start logs (one line per process start):"
+for f in "$DIR"/service-evidence/*.starts; do echo "  $(basename "$f"): $(wc -l <"$f" | tr -d ' ') starts"; done
+echo
+log "quickstart finished in $(( $(date +%s) - started ))s with status $status (report: .out/restart-quickstart.json, evidence: .local/$RUN/out)"
+exit "$status"

@@ -2523,7 +2523,7 @@
         {
           "phase": "sdk",
           "package": "packages/sdk",
-          "test": "contract.test.ts/the OpenAPI document declares the 12 documented operations"
+          "test": "contract.test.ts/the OpenAPI document declares the 24 documented operations (12 plus the Module 1 review, policy, assessment, grant, pool and action-kind operations)"
         },
         {
           "phase": "sdk",
@@ -4301,7 +4301,7 @@
         {
           "phase": "sdk",
           "package": "packages/sdk",
-          "test": "contract.test.ts/the OpenAPI document declares the 12 documented operations"
+          "test": "contract.test.ts/the OpenAPI document declares the 24 documented operations (12 plus the Module 1 review, policy, assessment, grant, pool and action-kind operations)"
         },
         {
           "phase": "sdk",
@@ -6117,7 +6117,7 @@
         {
           "phase": "sdk",
           "package": "packages/sdk",
-          "test": "contract.test.ts/the OpenAPI document declares the 12 documented operations"
+          "test": "contract.test.ts/the OpenAPI document declares the 24 documented operations (12 plus the Module 1 review, policy, assessment, grant, pool and action-kind operations)"
         },
         {
           "phase": "sdk",
@@ -7087,7 +7087,7 @@
         {
           "phase": "sdk",
           "package": "packages/sdk",
-          "test": "contract.test.ts/the OpenAPI document declares the 14 R1 dispatch, repair, recovery and approval operations"
+          "test": "contract.test.ts/the OpenAPI document declares the 16 R1 dispatch, repair, recovery, approval and Module 1 read operations"
         },
         {
           "phase": "integration",
@@ -7478,6 +7478,31 @@
           "phase": "integration",
           "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
           "test": "TestR1DEF30SlowAnchorCheckAndGate"
+        },
+        {
+          "phase": "integration",
+          "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
+          "test": "TestM1RestartWorkflowEndToEnd"
+        },
+        {
+          "phase": "integration",
+          "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
+          "test": "TestM1RestartPreconditionsAndRevisions"
+        },
+        {
+          "phase": "integration",
+          "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
+          "test": "TestM1RestartDestinationRestoreNeverRestartsTwice"
+        },
+        {
+          "phase": "integration",
+          "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
+          "test": "TestM1RestartEngineRestoreRebuildsFromIntent"
+        },
+        {
+          "phase": "integration",
+          "package": "github.com/IronTrex-CyberTechnology/steelmatter-systems/tests/integration",
+          "test": "TestM1RestartChecksDestinationEnvironmentAndCredentials"
         },
         {
           "phase": "integration",

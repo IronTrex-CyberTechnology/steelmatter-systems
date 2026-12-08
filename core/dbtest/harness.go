@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/IronTrex-CyberTechnology/steelmatter-systems/core/db"
@@ -39,6 +40,13 @@ type Harness struct {
 // New provisions a fresh migrated database and registers cleanup on t.
 func New(t testing.TB) *Harness {
 	t.Helper()
+	return NewWith(t, nil)
+}
+
+// NewWith is New with the schema created by migrate (nil: this build's
+// migrator): the database an earlier line of releases left behind.
+func NewWith(t testing.TB, migrate func(context.Context, *pgx.Conn) error) *Harness {
+	t.Helper()
 	adminURL := os.Getenv(EnvAdminURL)
 	if adminURL == "" {
 		t.Skipf("%s is not set; real PostgreSQL is required", EnvAdminURL)
@@ -51,7 +59,13 @@ func New(t testing.TB) *Harness {
 		t.Fatal(err)
 	}
 	name := "sm_test_" + hex.EncodeToString(suffix)
-	d, err := db.Provision(ctx, adminURL, name)
+	var d *db.Database
+	var err error
+	if migrate == nil {
+		d, err = db.Provision(ctx, adminURL, name)
+	} else {
+		d, err = db.ProvisionWith(ctx, adminURL, name, migrate)
+	}
 	if err != nil {
 		t.Fatalf("provision test database: %v", err)
 	}

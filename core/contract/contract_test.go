@@ -344,7 +344,7 @@ func TestSplitObserverKeepsObservationKeyOutOfEngine(t *testing.T) {
 // keys.KnownPurposes (trust-store validation) must equal the signed JWS types.
 func TestKnownPurposesMatchSignedTypes(t *testing.T) {
 	var types []string
-	for _, k := range Kinds {
+	for _, k := range AllKinds {
 		if typ, ok := TypeOf(k); ok {
 			types = append(types, typ)
 		}

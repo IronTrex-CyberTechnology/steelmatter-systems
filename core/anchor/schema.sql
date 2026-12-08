@@ -29,8 +29,10 @@ INSERT INTO anchor.stream_heads VALUES ('engine', 0, '\x000000000000000000000000
 
 CREATE TABLE anchor.engine_records (
     seq         bigint      PRIMARY KEY,
-    record_type text        NOT NULL CHECK (record_type IN ('DISPATCH_INTENT', 'OUTCOME', 'WRITE_STATE', 'OPERATOR_FINDING',
-                                                            'REPAIR_EVIDENCE', 'REPAIR_REVIEWED', 'REPAIR_CONFIRMED')),
+    record_type text        NOT NULL CONSTRAINT engine_records_record_type_check
+                                     CHECK (record_type IN ('DISPATCH_INTENT', 'OUTCOME', 'WRITE_STATE', 'OPERATOR_FINDING',
+                                                            'REPAIR_EVIDENCE', 'REPAIR_REVIEWED', 'REPAIR_CONFIRMED',
+                                                            'QUALIFICATION_HEAD', 'QUALIFICATION_REVOCATION')),
     tenant_id   text        NOT NULL DEFAULT '',
     op_ref      text        NOT NULL DEFAULT '',
     payload     jsonb       NOT NULL,

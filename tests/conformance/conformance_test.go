@@ -173,7 +173,7 @@ func TestConformancePacketNegativeCases(t *testing.T) {
 }
 
 func TestConformanceVerifierSchemasMatchEngine(t *testing.T) {
-	for _, k := range contract.Kinds {
+	for _, k := range contract.AllKinds {
 		name := string(k) + ".schema.json"
 		a, err := os.ReadFile(filepath.Join(root, "schemas", name))
 		if err != nil {

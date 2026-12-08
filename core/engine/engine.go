@@ -25,6 +25,7 @@ import (
 	"math"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -61,6 +62,30 @@ type Config struct {
 	// that is between its anchor append and its engine commit is never
 	// mistaken for a restore.
 	RestoreGrace time.Duration
+	// SendGrace is how long after its send started a PENDING operation is
+	// presumed still on the wire: within it a settler that finds nothing at
+	// the destination neither sends nor fences (the sender's create may be
+	// about to arrive). It must exceed the connector's request timeout.
+	// Zero means DefaultSendGrace.
+	SendGrace time.Duration
+	// ConsistencyWindow is the destination's declared minimum
+	// read-after-write consistency window for this route (Gate 0, G0-3):
+	// how long after a request was handed off a reading of the destination
+	// may still miss its effect. A no-effect release (FENCED) waits until it
+	// has passed since the operation's handoff, however positive the block
+	// proof is; until then the exposure stays held and the fence is retried.
+	// Zero declares a destination whose readings are consistent at once. A
+	// not-found reading alone never releases, inside or outside the window.
+	ConsistencyWindow time.Duration
+	// Envelope, when set, requires a current Qualification Envelope for
+	// this route at admission and again at handoff (envelope.go). Nil keeps
+	// the route outside envelope enforcement.
+	Envelope *EnvelopeConfig
+	// RequireSession makes this route refuse an evaluation that names no
+	// host session (Module 1 host and session context). SessionDenyLabels
+	// are the session labels under which no permit is issued or admitted.
+	RequireSession    bool
+	SessionDenyLabels []string
 	// Version is the build version reported by the adapter assurance endpoint.
 	Version string
 	// CompanyRef is the destination company R1 dispatches order for (one
@@ -80,6 +105,38 @@ type Config struct {
 	// the observer, coverage reports, the restore check and the recovery
 	// endpoints keep running against it.
 	ObserveOnly bool
+	// Kinds names the action kinds this deployment may execute (Module 1
+	// §5E). Empty means the purchase kind only. A kind is executable only
+	// when named here and a connector for it is configured; accepting a
+	// kind string in a request never adds a route.
+	Kinds []string
+	// Offline configures delegated-worker sub-permits (build specification
+	// B09). The zero value keeps them off: no sub-permit is issued and no
+	// use record is reconciled.
+	Offline OfflineConfig
+	// Escalation configures the DigiAuth escalation gate before dispatch
+	// (*EscalationConfig in escalations.go, where the build carries it).
+	// Nil keeps every dispatch on the existing path with no escalation.
+	Escalation EscalationPolicy
+}
+
+// OfflineConfig is the explicit configuration of offline sub-permits. A
+// build without the sub-permit implementation ignores it.
+type OfflineConfig struct {
+	// Enabled turns sub-permits on for this deployment.
+	Enabled bool
+	// Kinds are the action kinds whose route declares offline_allowed.
+	// Every other kind requires online admission.
+	Kinds []string
+	// MaxLifetime bounds a sub-permit's lifetime and so the stale-authority
+	// window after a revocation or an epoch change.
+	MaxLifetime time.Duration
+	// ClockTolerance is the allowed difference between a holder's clock and
+	// the database clock when a use record's time is checked.
+	ClockTolerance time.Duration
+	// ReconcileGrace is how long after expiry a use record is still
+	// accepted for reconciliation; unused budget is held until then.
+	ReconcileGrace time.Duration
 }
 
 // ServesTenant refuses a tenant other than the one this deployment serves.
@@ -100,6 +157,7 @@ func DefaultConfig() Config {
 		MaxAttempts:  3,
 		RecoveryAge:  10 * time.Second,
 		RestoreGrace: time.Minute,
+		SendGrace:    DefaultSendGrace,
 		Version:      "dev",
 		CompanyRef:   "synthetic-company",
 	}
@@ -113,6 +171,9 @@ type Engine struct {
 	Cfg     Config
 	// Now is the application clock, compared with the database clock.
 	Now func() time.Time
+	// limitsSQL is the per-server SET LOCAL statement (see limits).
+	limitsOnce sync.Once
+	limitsSQL  string
 	// Observer performs read-only readback (nil disables observation).
 	Observer *observer.Observer
 	// Connector is the R1 destination connector (D1). Nil disables R1
@@ -126,9 +187,75 @@ type Engine struct {
 	AnchorClock func(context.Context) (time.Time, error)
 	// anchorGen is the anchor write generation this engine dispatches under.
 	anchorGen atomic.Int64
+	// Installed before startup when this deployment uses a separate recovery journal.
+	recoveryWriteCheck atomic.Pointer[func(context.Context, pgx.Tx, string) error]
 	// RepairReviewers and RepairConfirmers are the principal IDs allowed to
 	// review and confirm HELD repairs (D5 decision).
 	RepairReviewers, RepairConfirmers []string
+	// cursorSecret authenticates list cursors (readmodels.go); generated once
+	// per process, never persisted or exported.
+	cursorSecret []byte
+	cursorOnce   sync.Once
+	// fence is the worker-lease fence (Module 1 B08). Nil is the supported
+	// single-writer topology: nothing is leased and nothing below changes.
+	fence workerFence
+	// drift is the Wave 2 last-write-path guard (settle.go lastWriteGuard,
+	// installed with UseDriftGuard where the build carries it). Nil keeps
+	// settlement exactly as without it.
+	drift lastWriteGuard
+}
+
+// EscalationPolicy is the deployment's escalation policy as the engine
+// configuration carries it. Its one implementation is *EscalationConfig
+// (escalations.go). A build without the DigiAuth bridge has none, so its
+// configuration is always nil and nothing is escalated.
+type EscalationPolicy interface{ escalationPolicy() }
+
+// workerFence is the worker-lease implementation. A build without it, or a
+// deployment that has not enabled it, runs single-writer.
+type workerFence interface {
+	// hold acquires or renews, in one transaction and in sorted order, the
+	// lease of every partition the operation draws on, and returns the
+	// fencing tokens. It refuses when another worker holds a live lease.
+	hold(ctx context.Context, tenant, mandateID, opRef, purpose string) (any, error)
+	// verify compares those tokens inside the transaction that records the
+	// admission or outcome, after the mandate lock, and refuses a worker
+	// whose lease was lost, taken over or has expired by database time.
+	verify(ctx context.Context, tx pgx.Tx, tenant, mandateID, opRef, purpose string, grant any) error
+}
+
+// Purposes of a lease check.
+const (
+	leaseAdmit  = "ADMIT"
+	leaseSettle = "SETTLE"
+)
+
+// leaseRefusal marks a refusal by the worker-lease fence. It carries a Fault,
+// so callers that map faults to responses need no change.
+type leaseRefusal struct{ f *Fault }
+
+func (l *leaseRefusal) Error() string { return l.f.Error() }
+func (l *leaseRefusal) Unwrap() error { return l.f }
+
+// isLeaseRefusal reports whether err is a worker-lease refusal: this worker
+// does not hold the partition now. It is not a fault of the operation.
+func isLeaseRefusal(err error) bool {
+	var l *leaseRefusal
+	return errors.As(err, &l)
+}
+
+func (e *Engine) holdLease(ctx context.Context, tenant, mandateID, opRef, purpose string) (any, error) {
+	if e.fence == nil {
+		return nil, nil
+	}
+	return e.fence.hold(ctx, tenant, mandateID, opRef, purpose)
+}
+
+func (e *Engine) verifyLease(ctx context.Context, tx pgx.Tx, tenant, mandateID, opRef, purpose string, grant any) error {
+	if e.fence == nil {
+		return nil
+	}
+	return e.fence.verify(ctx, tx, tenant, mandateID, opRef, purpose, grant)
 }
 
 // New validates the configuration and returns an Engine.
@@ -192,6 +319,32 @@ func newID(prefix string) string {
 // See docs/contracts/I02-contract.md §8 and TestRetryBackoffSpecification.
 var RetryBackoff = []time.Duration{10 * time.Millisecond, 50 * time.Millisecond}
 
+// txLimits bounds every mutation transaction: the whole transaction, each
+// statement and idle time (document 02 limits). transaction_timeout exists
+// from PostgreSQL 17 (the pinned version); on an older server the engine
+// keeps the statement and idle limits, warns once, and TxBudget still bounds
+// the whole call from the client side.
+var txLimits = `SET LOCAL transaction_timeout = '30s'; SET LOCAL statement_timeout = '30s'; SET LOCAL idle_in_transaction_session_timeout = '30s'`
+
+const txLimitsWithoutTransactionTimeout = `SET LOCAL statement_timeout = '30s'; SET LOCAL idle_in_transaction_session_timeout = '30s'`
+
+// limits returns the SET LOCAL statement for this server, detected once.
+func (e *Engine) limits(ctx context.Context) string {
+	e.limitsOnce.Do(func() {
+		e.limitsSQL = txLimits
+		var version int
+		if err := e.Pool.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version); err != nil {
+			slog.Warn("engine: could not read the server version; assuming the pinned PostgreSQL 17", "err", err)
+			return
+		}
+		if version < 170000 {
+			e.limitsSQL = txLimitsWithoutTransactionTimeout
+			slog.Warn("engine: PostgreSQL below 17 has no transaction_timeout; statement and idle limits apply and TxBudget bounds the call", "server_version_num", version, "pinned", "17.10")
+		}
+	})
+	return e.limitsSQL
+}
+
 // TxBudget bounds one inTx call including retries, so the whole request
 // stays under the HTTP write timeout. Each attempt is also bounded to 30 s
 // by PostgreSQL's transaction_timeout.
@@ -217,7 +370,7 @@ func (e *Engine) inTx(ctx context.Context, opID string, fn func(tx pgx.Tx) error
 		}
 		err := pgx.BeginTxFunc(ctx, e.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 			// Bound the whole transaction, each statement and idle time.
-			if _, err := tx.Exec(ctx, `SET LOCAL transaction_timeout = '30s'; SET LOCAL statement_timeout = '30s'; SET LOCAL idle_in_transaction_session_timeout = '30s'`); err != nil {
+			if _, err := tx.Exec(ctx, e.limits(ctx)); err != nil {
 				return err
 			}
 			return fn(tx)

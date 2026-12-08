@@ -39,6 +39,10 @@ type ApprovalRequest struct {
 	ActionDigest   string
 	Approve        bool
 	Note           string
+	// ReviewToken binds the decision to the review facts shown (Module 1
+	// §5B). Required to satisfy a policy review obligation; absent for
+	// legacy threshold approvals.
+	ReviewToken string
 }
 
 // ApprovalView is the recorded decision.
@@ -74,7 +78,18 @@ func (e *Engine) RecordApproval(ctx context.Context, p auth.Principal, r Approva
 	}
 	view := &ApprovalView{ApprovalID: newID("apr"), InstructionID: r.InstructionID, ActionRevision: r.ActionRevision,
 		ActionDigest: r.ActionDigest, Decision: decision, ApprovedBy: p.ID}
+	tokenVersion, tokenDigest := "", ""
+	if r.ReviewToken != "" {
+		var ok bool
+		if tokenVersion, tokenDigest, ok = parseReviewToken(r.ReviewToken); !ok {
+			return nil, fault("SCHEMA_VIOLATION", "review_token is not a review token issued by this service")
+		}
+	}
 	err = e.inTx(ctx, "", func(tx pgx.Tx) error {
+		pol, err := e.policyGuard(ctx, tx, p.Tenant, "FOR SHARE") // before the mandate (Module 1 §5B)
+		if err != nil {
+			return err
+		}
 		m, err := lockMandate(ctx, tx, p.Tenant, mandateID, "FOR SHARE")
 		if err != nil {
 			return err
@@ -100,9 +115,10 @@ func (e *Engine) RecordApproval(ctx context.Context, p auth.Principal, r Approva
 		}
 		var status, digest, supplier string
 		var supplierRev, amount int64
-		err = tx.QueryRow(ctx, `SELECT status, action_digest, supplier_id, supplier_revision, amount_minor FROM steelmatter.action_revisions
+		var canonical []byte
+		err = tx.QueryRow(ctx, `SELECT status, action_digest, supplier_id, supplier_revision, amount_minor, action_canonical FROM steelmatter.action_revisions
 			WHERE tenant_id = $1 AND instruction_id = $2 AND action_revision = $3 FOR SHARE`, p.Tenant, r.InstructionID, r.ActionRevision).
-			Scan(&status, &digest, &supplier, &supplierRev, &amount)
+			Scan(&status, &digest, &supplier, &supplierRev, &amount, &canonical)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fault("REVISION_STALE", "action revision %d does not exist", r.ActionRevision)
 		}
@@ -139,6 +155,40 @@ func (e *Engine) RecordApproval(ctx context.Context, p auth.Principal, r Approva
 		if err != nil {
 			return err
 		}
+		// Module 1 §5B: an approval given against shown review facts binds
+		// to them. The facts are recomputed now; a token for facts that have
+		// since changed cannot bind.
+		if r.ReviewToken != "" {
+			if pol == nil {
+				return fault("APPROVAL_STALE", "no policy review obligation is active for this route; the review token cannot bind")
+			}
+			f, err := factsFromAction(canonical, digest, liveRev)
+			if err != nil {
+				return err
+			}
+			out, err := e.decidePolicy(ctx, tx, p.Tenant, pol, f, stageEvaluation, false)
+			if err != nil {
+				return err
+			}
+			if out.ReviewDigest == "" {
+				return fault("APPROVAL_STALE", "the policy no longer requires a review of this action (%s); the review token cannot bind", out.Decision.Outcome)
+			}
+			if out.Decision.PolicyVersion != tokenVersion || out.ReviewDigest != tokenDigest {
+				return fault("APPROVAL_STALE", "the review facts changed since the token was issued (policy, assessment or reasons); reload the review and decide again")
+			}
+			var latest any
+			var decisionID string
+			if err := tx.QueryRow(ctx, `SELECT decision_id FROM steelmatter.policy_decisions WHERE tenant_id = $1 AND instruction_id = $2 AND action_revision = $3
+				ORDER BY decided_at DESC, decision_id DESC LIMIT 1`, p.Tenant, r.InstructionID, r.ActionRevision).Scan(&decisionID); err == nil {
+				latest = decisionID
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO steelmatter.approval_bindings (tenant_id, approval_id, decision_id, review_digest, review_profile)
+				VALUES ($1, $2, $3, $4, $5)`, p.Tenant, view.ApprovalID, latest, out.ReviewDigest, out.Decision.PolicyVersion); err != nil {
+				return err
+			}
+		}
 		return failpoint.Inject(ctx, failpoint.ApprovalBeforeCommit)
 	})
 	if err != nil {
@@ -148,11 +198,12 @@ func (e *Engine) RecordApproval(ctx context.Context, p auth.Principal, r Approva
 }
 
 // shareApprovalConfig orders this transaction against changes to approval
-// policies, approver entitlements and principal status (migration 0020).
-// Those changes take the same advisory lock exclusively, so after this call
-// the configuration read by this transaction cannot change before it ends,
-// and a change that was already under way has committed and is visible to
-// the next statement. It must run before the configuration is read.
+// policies, approver entitlements and principal status (migration
+// r1_approval_config_order: 0020 on the public line, 0056 here). Those
+// changes take the same advisory lock exclusively, so after this call the
+// configuration read by this transaction cannot change before it ends, and
+// a change that was already under way has committed and is visible to the
+// next statement. It must run before the configuration is read.
 func shareApprovalConfig(ctx context.Context, tx pgx.Tx) error {
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(hashtextextended('steelmatter.approval_config', 0))`)
 	return err
@@ -188,40 +239,12 @@ func approvalDenial(ctx context.Context, tx pgx.Tx, tenant, instructionID string
 	if err != nil || amount <= above {
 		return "", "", err
 	}
-	var digest, approver, decision, issuer string
-	var supplierRev, mandateRev, epoch int64
-	err = tx.QueryRow(ctx, `SELECT a.action_digest, a.supplier_revision, a.mandate_revision, a.control_epoch, a.approver_principal, a.decision,
-		i.issuer_principal
-		FROM steelmatter.approvals a JOIN steelmatter.instructions i ON i.tenant_id = a.tenant_id AND i.instruction_id = a.instruction_id
-		WHERE a.tenant_id = $1 AND a.instruction_id = $2 AND a.action_revision = $3
-		ORDER BY a.decided_at DESC, a.approval_id DESC LIMIT 1`, tenant, instructionID, revision).
-		Scan(&digest, &supplierRev, &mandateRev, &epoch, &approver, &decision, &issuer)
-	if errors.Is(err, pgx.ErrNoRows) {
+	a, err := latestApproval(ctx, tx, tenant, instructionID, revision)
+	if err != nil {
+		return "", "", err
+	}
+	if a == nil {
 		return DenyApprovalRequired, fmt.Sprintf("actions above %d need an approval of this exact action", above), nil
 	}
-	if err != nil {
-		return "", "", err
-	}
-	if decision != ApprovalApproved {
-		return DenyApprovalRequired, "the latest decision rejected this action; a fresh approval is required", nil
-	}
-	if approver == issuer || approver == actor {
-		return DenyApprovalRequired, "separation of duties: the approval was given by the issuer or actor", nil
-	}
-	switch {
-	case digest != actionDigest:
-		return DenyApprovalStale, "the approval was given for another action digest; a fresh decision is required", nil
-	case supplierRev != liveSupplierRev:
-		return DenyApprovalStale, "the protected supplier changed after the approval; a fresh decision is required", nil
-	case mandateRev != m.Revision || epoch != m.Epoch:
-		return DenyApprovalStale, "the mandate changed after the approval; a fresh decision is required", nil
-	}
-	entitled, err := approverEntitled(ctx, tx, tenant, approver)
-	if err != nil {
-		return "", "", err
-	}
-	if !entitled {
-		return DenyApprovalStale, "the approver no longer holds approval rights; a fresh decision is required", nil
-	}
-	return "", "", nil
+	return approvalCurrent(ctx, tx, tenant, a, actionDigest, liveSupplierRev, m, actor)
 }

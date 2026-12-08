@@ -187,7 +187,7 @@ test('T42: the installed CLI requires explicit trust anchors and makes no networ
     '--fail-on', 'integrity,issuer,profile,linkage,observation'], { cwd: app, env });
   assert.equal(ok.status, 0, ok.stdout + ok.stderr);
   const report = JSON.parse(ok.stdout);
-  assert.ok(Object.values(report.records).every((x: any) => x.issuer === 'TRUSTED'));
+  assert.ok(Object.entries(report.records).every(([k, x]: [string, any]) => x.issuer === 'TRUSTED' || (k === 'control' && x.integrity === 'MISSING')));
   assert.deepEqual(networkAttempts(netLog), [], 'the CLI attempted network access');
 });
 
