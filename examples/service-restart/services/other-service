@@ -1,0 +1,5 @@
+#!/usr/bin/env node
+// A second bundled service, so the default quickstart also has a different
+// service to redirect an approval to (the wrong-service case). It behaves
+// exactly like hello-service and keeps its own start log under its own name.
+require('./hello-service');

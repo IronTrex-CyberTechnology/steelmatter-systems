@@ -19,8 +19,10 @@ command -v curl >/dev/null || die "curl is required"
 command -v node >/dev/null || die "node is required (the example service and the offline audit)"
 [[ -d "$ROOT/packages/verifier/node_modules" ]] || die "run (cd packages/verifier && npm ci --ignore-scripts) first: the audit needs the verifier's dependencies"
 SERVICE="${RESTART_SERVICE:-hello-service}"
+# A second defined service, used as the wrong target: hello-service, or the
+# bundled other-service when hello-service is the one under test.
 OTHER="hello-service"
-[[ "$SERVICE" == "$OTHER" ]] && OTHER=""
+[[ "$SERVICE" == "$OTHER" ]] && OTHER="other-service"
 if [[ -n "${SMRESTART_SERVICES_DIR:-}" ]]; then
   SMRESTART_SERVICES_DIR="$(cd "$SMRESTART_SERVICES_DIR" && pwd)"
 fi

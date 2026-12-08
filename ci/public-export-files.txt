@@ -272,6 +272,7 @@ examples/procurement/reference.go
 examples/procurement/reference_test.go
 examples/procurement/scenarios.go
 examples/service-restart/services/hello-service
+examples/service-restart/services/other-service
 examples/service-restart/worker
 fixtures/accounting/invoice-payment-v1.json
 fixtures/demo/reference-results-v1.json

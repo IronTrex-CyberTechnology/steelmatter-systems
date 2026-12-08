@@ -31,7 +31,8 @@ The script builds release binaries, creates a Steelmatter database, a
 recovery anchor and the destination's own database, starts everything on
 loopback ports, runs the scenarios below against
 `examples/service-restart/services/hello-service`, audits the evidence and
-drops the databases. `RESTART_KEEP=1` keeps them. Logs and evidence stay in
+drops the databases. The bundled `other-service` is defined beside it
+(regions `north` and `south`) as the target of the wrong-service attempt. `RESTART_KEEP=1` keeps them. Logs and evidence stay in
 the `.local/restart_<stamp>/` directory it prints; the report is
 `.out/restart-quickstart.json`.
 
