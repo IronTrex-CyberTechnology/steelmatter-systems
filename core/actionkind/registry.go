@@ -9,8 +9,9 @@
 // The purchase kind wraps the existing contract encoder byte for byte: its
 // canonical bytes, digest and signatures are unchanged. A second kind,
 // service.restart (the cloud-operations profile of the engineering build),
-// is registered as a worked design: encodable, comparable and described,
-// but not executable until a connector for it is qualified. Product policy
+// is executed through its own connector (core/connector/restart) only by a
+// deployment that enables it; elsewhere it is encodable, comparable and
+// described but not executable. Product policy
 // cannot add a route by accepting a new string: a deployment enables kinds
 // explicitly, and the registry reports what is enabled and what is not.
 package actionkind
