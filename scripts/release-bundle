@@ -77,8 +77,10 @@ fail=0; audit="$out/AUDIT.txt"
   if [[ -n "$sens" ]]; then echo "FAIL sensitive file names:"; echo "$sens"; fail=1; else echo "ok   no .env, .pem, .key, .p12 or SSH key files"; fi
   if grep -rlI 'internal/' "$work/$name" --include='*.md' --include='*.ts' --include='*.go' > "$work/ref-files"; then
     while IFS= read -r file; do
-      if ! awk '/internal\\// && !/excluded from public export/ {bad=1} END {exit bad}' "$file"; then
-        echo "FAIL excluded reference or unreadable source"; fail=1
+      # A line naming internal/ is allowed only when it says the path is
+      # excluded. Fixed-string grep: the earlier awk regex did not parse (D04).
+      if grep -F 'internal/' "$file" | grep -Fvq 'excluded from public export'; then
+        echo "FAIL excluded reference: ${file#"$work/$name/"}"; fail=1
       fi
     done < "$work/ref-files"
   elif [[ $? -ne 1 ]]; then
