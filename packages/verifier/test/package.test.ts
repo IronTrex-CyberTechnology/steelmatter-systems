@@ -202,3 +202,22 @@ test('installed audit command requires a trusted, chronologically consistent obs
   }
   assert.deepEqual(networkAttempts(netLog), []);
 });
+
+test('the installed package ships the code.merge schema and validates a merge action offline', () => {
+  const { app, env, netLog } = install();
+  assert.ok(existsSync(join(app, 'node_modules', '@irontrex', 'steelmatter-verifier', 'schemas', 'action.code-merge.schema.json')));
+  const action = { schema_version: '1', crypto_profile: 'SM-JWS-ES256-1', kind: 'code.merge', profile_version: 1, tenant_id: 'synthetic-org',
+    instruction_id: 'inst-merge-001', action_revision: 1, actor_id: 'agent-a', audience: 'synthetic-code-host', repository_id: 'repo-a',
+    repository_revision: 1, target_branch: 'main', branch_revision: 1, head_commit: '1'.repeat(40), expected_base: '2'.repeat(40),
+    merge_mode: 'squash', required_checks: ['ci'], required_approvals: 1 };
+  writeFileSync(join(app, 'merge-action.mjs'), `import { validate, actionKindOf } from '@irontrex/steelmatter-verifier';
+const good = ${JSON.stringify(action)};
+const bytes = (v) => new TextEncoder().encode(JSON.stringify(v));
+if (actionKindOf(good) !== 'action.code-merge') process.exit(3);
+validate('action.code-merge', bytes(good));
+try { validate('action.code-merge', bytes({ ...good, head_commit: good.expected_base })); process.exit(4); } catch {}
+`);
+  const result = run(process.execPath, ['merge-action.mjs'], { cwd: app, env });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(networkAttempts(netLog), []);
+});
