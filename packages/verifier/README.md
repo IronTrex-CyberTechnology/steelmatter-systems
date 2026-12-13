@@ -48,3 +48,18 @@ Run `steelmatter-verify audit --trust trust.json --bundle evidence.json --format
 Exit 0 requires trusted signatures, supported records, complete linkage, consistent
 chronology and a matching observation. An expired permit can still document a
 historical operation. Use `--fail-on usability` to check current permit usability.
+
+### Audit a code merge receipt
+
+A `code.merge` receipt records the exact merge of one reviewed head commit into one
+target branch. Its action names the repository, the target branch, the head commit,
+the expected base, the merge mode and the required checks and approvals; the closed
+schema is `schemas/action.code-merge.schema.json`.
+
+`steelmatter-verify audit` exits 0 for a merge receipt only when, in addition to the
+checks above, the bundle carries a signed control record bound to that exact action,
+permit and outcome. A changed head commit, branch or repository, a missing or unbound
+control record, or an observation that does not show the approved merge exits 1.
+
+The verifier reads the receipt and the trust store only. It does not contact a code
+host, and this package contains no connector that performs a merge.

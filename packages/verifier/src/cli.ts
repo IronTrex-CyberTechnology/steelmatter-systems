@@ -8,6 +8,10 @@
 //     produced, unless --fail-on names dimensions that must be clean (then 1).
 //     Exit 2 for usage or input errors.
 //
+//   steelmatter-verify audit  --trust TRUST_STORE.json --bundle EVIDENCE.json [--now RFC3339] [--format text|json] [--fail-on LIST]
+//     The same report, with a verdict in the exit status: 0 only for trusted, linked, chronologically consistent
+//     evidence with a matching observation. A code.merge receipt must also carry a bound control record.
+//
 //   steelmatter-verify flight --trust TRUST_STORE.json --bundle EVIDENCE.json [--original ORIGINAL.json] [--format text|json]
 //                             [--fail-on integrity,recomputation,reversal]
 //     Verifies the bundle's flight record (Module 1 B11): the signed sequence, each material against its signed digest, the links to
@@ -17,7 +21,7 @@
 //   steelmatter-verify cross IN OUT   (contract tooling for the Go/TypeScript conformance suite)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { generateKeyPair, exportJWK, calculateJwkThumbprint } from 'jose';
-import { verify, sign, signingInput, loadTrustStore, parseStrict, parseTimestamp, type SignedKind } from './index.ts';
+import { actionKindOf, verify, sign, signingInput, loadTrustStore, parseStrict, parseTimestamp, type SignedKind } from './index.ts';
 import { verifyBundle, type EvidenceReport } from './evidence.ts';
 
 function usage(msg?: string): never {
@@ -100,7 +104,14 @@ async function verifyCmd(args: string[], audit = false): Promise<void> {
   const report = await verifyBundle(bundle, trust, now);
   process.stdout.write((f.format === 'json' ? JSON.stringify(report, null, 2) : text(report)) + '\n');
   const dimensions = f['fail-on'] ? f['fail-on'].split(',') : [];
-  if (audit) dimensions.push('observation', 'chronology');
+  if (audit) {
+    dimensions.push('observation', 'chronology');
+    // A code.merge receipt is audited with its control record: the signed
+    // policy decision, grant lineage and outcome must be present and bound
+    // to this exact merge. A purchase or restart receipt audits as before.
+    const action = typeof bundle === 'object' && bundle !== null && !Array.isArray(bundle) ? bundle.action : undefined;
+    if (actionKindOf(action) === 'action.code-merge') dimensions.push('controls');
+  }
   const bad = failures(report, dimensions);
   if (bad.length > 0) {
     console.error(`steelmatter-verify: --fail-on dimensions not clean: ${bad.join(', ')}`);

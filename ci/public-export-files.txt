@@ -323,6 +323,7 @@ packages/verifier/README.md
 packages/verifier/package-lock.json
 packages/verifier/package.json
 packages/verifier/schemas/action.schema.json
+packages/verifier/schemas/action.code-merge.schema.json
 packages/verifier/schemas/action.service-restart.schema.json
 packages/verifier/schemas/control.schema.json
 packages/verifier/schemas/execution.schema.json
@@ -338,6 +339,7 @@ packages/verifier/src/jws.ts
 packages/verifier/src/payloads.ts
 packages/verifier/src/strict-json.ts
 packages/verifier/src/trust.ts
+packages/verifier/test/code-merge.test.ts
 packages/verifier/test/depth.test.ts
 packages/verifier/test/evidence.test.ts
 packages/verifier/test/gojson-reporter.mjs
