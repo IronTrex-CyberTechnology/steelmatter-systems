@@ -15,14 +15,18 @@ with synthetic keys and disposable databases.
 
 Go 1.27.4, Node 26.11.0, PostgreSQL 17.10 (pinned in `versions.env`), `bash`
 and `curl`. No local PostgreSQL? With Docker running, `scripts/dev-postgres`
-starts the pinned image and prints the URL to export.
+starts the pinned image. Run its printed export in the same terminal. It sets
+`STEELMATTER_TEST_ADMIN_URL`. The restart example needs the same disposable
+database under a different variable name.
 
 ## 1. Run it with the bundled service
 
-From the repository root:
+From the repository root, after the export above, run the following. If
+you already set `STEELMATTER_ADMIN_URL` for your own disposable PostgreSQL
+instance, skip the first line.
 
 ```bash
-export STEELMATTER_ADMIN_URL='postgres://USER@localhost:5432/postgres?sslmode=disable'
+export STEELMATTER_ADMIN_URL="${STEELMATTER_TEST_ADMIN_URL:?Run the export printed by scripts/dev-postgres first}"
 (cd packages/verifier && npm ci --ignore-scripts)
 scripts/restart-quickstart
 ```
