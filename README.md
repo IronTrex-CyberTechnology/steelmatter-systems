@@ -1,16 +1,34 @@
 # Steelmatter by IronTrex
 
-**Action safety for AI agents.** Steelmatter controls which changes an agent can execute and checks what actually happened in the target system. An approval belongs to one exact action. Concurrent agents share a limit. A lost reply keeps the operation open until destination evidence resolves it.
+**Open-source execution control for AI agents.** Steelmatter checks a proposed action against its approval, reserves shared capacity and records the result reported by the destination. If an agent retries after losing a reply, the service can look up the original operation before another change is made.
 
-**Open source · Apache-2.0.** Run the R1 engine, TypeScript SDK, MCP adapter, recovery tools and offline evidence verifier. [Start the quickstart](docs/quickstart.md).
+[How execution control works](https://steelmatter.systems/platform/) · [Run the restart example](docs/service-restart-quickstart.md) · [Inspect the test results](https://steelmatter.systems/developers/#benchmark)
+
+| What you want to check | Where to start |
+| --- | --- |
+| Can an agent change the approved service or region? | [Test the approval and retry path](docs/service-restart-quickstart.md) |
+| Can two agents reserve more than their shared budget? | [Run the concurrent allowance tests](#test-a-shared-spending-limit) |
+| Can a reviewer verify a result offline? | [Read the signed evidence guide](docs/evidence.md) |
+| What can the MCP adapter do? | [See the five tools in the local purchasing example](adapters/mcp/README.md) |
+
+**Open source · Apache-2.0.** Run the R1 engine, TypeScript SDK, MCP adapter, recovery tools and offline evidence verifier. [Try a local service restart](docs/service-restart-quickstart.md).
 **IronTrex Enterprise.** Bring a workflow to IronTrex for connector integration, staging qualification, managed deployment and ongoing recovery support. [Discuss a deployment](https://www.irontrex.com/steelmatter?interest=enterprise#evaluation-request).
 
 ## Try it: connect a service you control
 
 The fastest way to see the controls work is the service-restart developer preview. It needs Go, Node and PostgreSQL (pinned in [versions.env](versions.env)); it needs no Odoo, and nothing under `core/` is edited.
 
+With Docker running, start a disposable database from the repository root.
+
 ```bash
-export STEELMATTER_ADMIN_URL='postgres://USER@localhost:5432/postgres?sslmode=disable'   # or run scripts/dev-postgres
+# Start the disposable Docker database. Run its printed export in this shell.
+scripts/dev-postgres
+```
+
+Then run the following in the same terminal. If you already have a disposable PostgreSQL instance, set `STEELMATTER_ADMIN_URL` to its admin connection URL instead of using the first line.
+
+```bash
+export STEELMATTER_ADMIN_URL="${STEELMATTER_TEST_ADMIN_URL:?Run the export printed by scripts/dev-postgres first}"
 (cd packages/verifier && npm ci --ignore-scripts)
 scripts/restart-quickstart
 ```
@@ -25,6 +43,20 @@ The script starts Steelmatter, a disposable restart destination and a small serv
 `steelmatter-verify audit` exits 0 for the committed restart and 1 for an operation whose outcome is still unknown. The `steelmatter-ci` check repeats the run against a second service on every change. To use a service of your own, and for the limits of this preview, see [docs/service-restart-quickstart.md](docs/service-restart-quickstart.md) and the [release notes](RELEASE_NOTES.md).
 
 Purchasing remains the business example: the R1 reference runs the same controls against Odoo 18 purchase orders, where an approval binds exact order terms, agents share a spending limit and a lost reply resolves to a single order. Start with the [purchasing quickstart](docs/quickstart.md).
+
+## Test a shared spending limit
+
+With the disposable database running and `STEELMATTER_TEST_ADMIN_URL` set by the printed export, run both [allowance tests](tests/integration/capacity_test.go) ten times.
+
+```bash
+go test -v -tags integration,failpoints -count=10 \
+  -run '^Test(T01ConcurrentAllowance|T02LoadContentionFaultFree)$' ./tests/integration
+```
+
+- **Two agents.** Each requests ₹6 lakh against one ₹10 lakh limit. One permit is issued and ₹4 lakh remains available.
+- **One agent, 100 simultaneous requests.** Each requests ₹1 lakh against ₹10 lakh. Ten permits are issued and 90 requests are denied. The test checks the ledger and counts the active reservations.
+
+Look for a pass on both named tests in each run. A skipped test is inconclusive. These synthetic tests measure reservations before execution. They move no money and do not measure production latency.
 
 ## Module 1 · Protected Agent Actions
 
